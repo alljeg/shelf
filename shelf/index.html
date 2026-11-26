@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Shelf</title>
+<meta name="description" content="Books read and movies watched, in my own words.">
+<meta name="theme-color" content="#e4e9df" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121b16" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Shelf">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gloock&family=Figtree:wght@400;500;600;700&family=Oswald:wght@500&family=Bebas+Neue&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Sign-in: email + password -->
+<div class="gate" id="gate" hidden>
+  <div class="gate-card">
+    <h1>Shelf<span>.</span></h1>
+    <form id="signin-form" style="display:flex;flex-direction:column;gap:12px">
+      <p class="muted">Sign in to see your shelves.</p>
+      <label class="sr" for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" placeholder="Email" required>
+      <label class="sr" for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Password" required>
+      <button class="btn primary" type="submit" id="signin-btn">Sign in</button>
+    </form>
+    <p class="err" id="gate-err" hidden></p>
+  </div>
+</div>
+
+<div class="wrap" id="app" hidden>
+  <header class="top">
+    <div class="brand">
+      <h1>Shelf<span>.</span></h1>
+      <p id="stats">Books read and movies watched, in my own words.</p>
+    </div>
+    <div class="top-actions">
+      <button class="btn primary" id="btn-finished" type="button">＋ I finished something</button>
+      <button class="btn" id="btn-quick" type="button">Quick add</button>
+      <button class="btn icon-btn" id="btn-settings" type="button" aria-label="Settings" title="Settings">⚙︎</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <section class="desk" aria-labelledby="ask-h">
+    <div class="case-head" style="align-items:center">
+      <h2 id="ask-h">Ask my shelf</h2>
+      <span class="label">For when someone wants a rec</span>
+    </div>
+    <form class="ask-row" id="ask-form">
+      <label for="ask-input" class="sr">What are you looking for?</label>
+      <input id="ask-input" type="text" autocomplete="off" placeholder="e.g. a funny movie for my dad">
+      <button class="btn icon-btn mic" type="button" data-mic="ask-input" aria-label="Speak your question" hidden>🎙</button>
+      <button class="btn primary" type="submit" id="ask-btn">Ask</button>
+    </form>
+    <div class="ask-hints" id="ask-hints">
+      <button class="hint" type="button">A cozy book for a long weekend</button>
+      <button class="hint" type="button">Something mind-bending to watch tonight</button>
+      <button class="hint" type="button">A book club pick that sparks debate</button>
+    </div>
+    <div class="answer" id="answer" hidden></div>
+  </section>
+
+  <div class="filters" role="group" aria-label="Filter shelves">
+    <div class="seg" id="rec-filter">
+      <button type="button" data-rec="all" aria-pressed="true">All</button>
+      <button type="button" data-rec="yes" aria-pressed="false">Recommend</button>
+      <button type="button" data-rec="depends" aria-pressed="false">Depends</button>
+      <button type="button" data-rec="no" aria-pressed="false">Skip</button>
+    </div>
+    <label class="sr" for="mood-filter">Mood or genre</label>
+    <select id="mood-filter"><option value="">Any mood or genre</option></select>
+    <label class="sr" for="search">Search</label>
+    <input id="search" type="text" placeholder="Search titles, notes…" autocomplete="off">
+  </div>
+
+  <section class="case" aria-labelledby="books-h">
+    <div class="case-head"><h2 id="books-h">Books</h2><span class="count" id="books-count"></span></div>
+    <div class="bookcase">
+      <div><div class="cubby"><span class="cubby-label">Finished</span><div class="spines" id="books-finished"></div></div><div class="plank"></div></div>
+      <div><div class="cubby"><span class="cubby-label">Want to read</span><div class="spines" id="books-want"></div></div><div class="plank"></div></div>
+    </div>
+  </section>
+
+  <section class="case" aria-labelledby="movies-h">
+    <div class="case-head"><h2 id="movies-h">Movies</h2><span class="count" id="movies-count"></span></div>
+    <div class="marquee">
+      <div class="rail"><span class="cubby-label">Watched</span><div class="posters" id="movies-finished"></div></div>
+      <div class="rail"><span class="cubby-label">Want to watch</span><div class="posters" id="movies-want"></div></div>
+    </div>
+  </section>
+</div>
+
+<dialog id="dlg"><div class="dlg" id="dlg-inner"></div></dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

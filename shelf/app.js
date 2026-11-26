@@ -1,0 +1,773 @@
+// Shelf — standalone version. Data in Supabase, AI through your own Anthropic API key,
+// voice through the browser's built-in speech recognition and speech synthesis.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.119.2";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, CLAUDE_MODEL } from "./config.js";
+
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+const hash = (s) => { let h = 2166136261; for (const c of String(s)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+const MOODS = ["cozy","funny","dark","sad","hopeful","tense","mind-bending","romantic","thought-provoking","comforting","epic","weird","slow-burn","fast-paced","inspiring","heartwarming"];
+const REC = { yes: "Recommend", depends: "Depends", no: "Skip" };
+const REC_ICON = { yes: "✓", depends: "~", no: "✕" };
+const CLOTH = [["#7a2e2e","#f1dfc6"],["#27384f","#e9dcc0"],["#2f4a3a","#efe3c6"],["#b8862b","#2a1d0c"],["#5b3552","#f0e0cc"],["#2d5d5f","#efe6cf"],["#9a4a26","#f6e6cd"],["#4a5560","#efe6d6"],["#6b6b33","#f4ecd2"],["#d9cbb0","#3a2a1d"],["#1f2b2a","#d9b56b"],["#8c5a6b","#f6e8de"]];
+const POSTER = [["#1d3557","#e63946"],["#2b2d42","#ef8354"],["#264653","#2a9d8f"],["#3d1e6d","#c86fc9"],["#0b3d2e","#d4a017"],["#5c1a1b","#f4a259"],["#14213d","#4ea8de"],["#2d1e2f","#e07a5f"],["#1b4332","#95d5b2"],["#3c096c","#ff9e00"]];
+
+const LS = {
+  get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
+  set(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} },
+};
+const S = { items: [], loaded: false, user: null, offline: false,
+  speak: LS.get("shelf.speak") !== "0", voice: LS.get("shelf.voice", ""),
+  filter: { rec: "all", tag: "", q: "" }, iv: null, editing: null, ivAbort: null };
+
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
+
+/* ---------- toast & banner ---------- */
+let toastT;
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3000); }
+function banner(msg) { const b = $("#banner"); b.textContent = msg || ""; b.hidden = !msg; }
+
+/* ---------- sign-in (email + password; your one account is created in the Supabase dashboard) ---------- */
+function showGate() {
+  $("#app").hidden = true; $("#gate").hidden = false; $("#gate-err").hidden = true;
+  setTimeout(() => ($("#email").value ? $("#password") : $("#email")).focus(), 30);
+}
+function gateErr(msg) { const e = $("#gate-err"); e.textContent = msg; e.hidden = !msg; }
+$("#signin-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const email = $("#email").value.trim(), password = $("#password").value;
+  if (!email || !password) { gateErr("Enter your email and password."); return; }
+  const btn = $("#signin-btn"); btn.disabled = true; btn.textContent = "Signing in…"; gateErr("");
+  let error;
+  try { ({ error } = await sb.auth.signInWithPassword({ email, password })); } catch (err) { error = err; }
+  btn.disabled = false; btn.textContent = "Sign in";
+  if (error) {
+    gateErr(/invalid login|credentials/i.test(error.message) ? "That email and password don't match. Check them and try again."
+      : /not confirmed/i.test(error.message) ? "This account isn't confirmed yet. In Supabase, open the user and confirm them (see the setup guide)."
+      : /fetch|network/i.test(error.message) ? "Can't reach Shelf's server. Check your connection."
+      : "Sign-in failed: " + error.message);
+    return;
+  }
+  LS.set("shelf.email", email); $("#password").value = "";
+});
+
+let started = false;
+sb.auth.onAuthStateChange((event, session) => {
+  if (session?.user) {
+    const changed = !S.user || S.user.id !== session.user.id;
+    S.user = session.user;
+    if (changed || !started) { started = true; enterApp(); }
+  } else {
+    S.user = null; started = false; S.items = []; S.loaded = false;
+    $("#email").value = LS.get("shelf.email", ""); showGate();
+  }
+});
+
+/* ---------- data (Supabase) ---------- */
+const cacheKey = () => `shelf.cache.${S.user?.id}`;
+function enterApp() {
+  $("#gate").hidden = true; $("#app").hidden = false;
+  try { const c = JSON.parse(LS.get(cacheKey(), "null")); if (Array.isArray(c)) { S.items = c; S.loaded = true; } } catch (e) {}
+  render(); showMics(); loadItems();
+  if (!apiKey()) banner("To use the interview's smart questions and Ask my shelf on this device, add your Anthropic API key in Settings (⚙︎).");
+}
+async function loadItems() {
+  const { data, error } = await sb.from("items").select("id,data,created_at");
+  if (error) {
+    S.offline = true; S.loaded = true;
+    banner(S.items.length ? "You're offline or Shelf can't reach your data. Showing the copy saved on this device; changes need a connection." : "Your shelves can't be reached right now. Check your connection, then reopen Shelf.");
+    render(); return;
+  }
+  S.offline = false;
+  S.items = data.map(r => ({ ...r.data, createdAt: r.data?.createdAt || r.created_at, id: r.id }));
+  S.loaded = true; LS.set(cacheKey(), JSON.stringify(S.items));
+  if ($("#banner").textContent.startsWith("You're offline") || $("#banner").textContent.startsWith("Your shelves")) banner("");
+  render();
+}
+function cleanBody(item) {
+  const { id, ...body } = item; const out = {};
+  Object.entries(body).forEach(([k, v]) => { if (v !== undefined && v !== null) out[k] = v; });
+  return out;
+}
+async function saveItem(item) {
+  const now = new Date().toISOString();
+  const body = cleanBody(item); body.updatedAt = now; if (!body.createdAt) body.createdAt = now;
+  const q = item.id
+    ? sb.from("items").update({ data: body, updated_at: now }).eq("id", item.id).select("id").single()
+    : sb.from("items").insert({ data: body }).select("id").single();
+  const { data, error } = await q;
+  if (error) { toast("That didn't save. Check your connection and try again."); return false; }
+  const saved = { ...body, id: data.id };
+  const k = S.items.findIndex(i => i.id === data.id);
+  if (k >= 0) S.items[k] = saved; else S.items.push(saved);
+  LS.set(cacheKey(), JSON.stringify(S.items)); render();
+  return data.id;
+}
+async function deleteItem(id) {
+  const { error } = await sb.from("items").delete().eq("id", id);
+  if (error) { toast("That didn't delete. Try again."); return false; }
+  S.items = S.items.filter(i => i.id !== id); LS.set(cacheKey(), JSON.stringify(S.items)); render(); return true;
+}
+// Re-sync when you come back to the app (e.g. after adding something on your other device).
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.user && !dlg.open) loadItems(); });
+
+/* ---------- Claude (your own API key, called straight from this browser) ---------- */
+const apiKey = () => LS.get("shelf.apiKey", "");
+let AnthropicMod = null;
+async function anthropic() {
+  if (!AnthropicMod) AnthropicMod = (await import("https://esm.sh/@anthropic-ai/sdk@1.14.0")).default;
+  return AnthropicMod;
+}
+class ClaudeError extends Error { constructor(code, msg) { super(msg || code); this.code = code; } }
+async function claudeJSON(prompt, schema, { effort = "medium", signal, maxTokens = 8000 } = {}) {
+  const key = apiKey(); if (!key) throw new ClaudeError("no_key");
+  let Anthropic;
+  try { Anthropic = await anthropic(); } catch (e) { throw new ClaudeError("network"); }
+  const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 2 });
+  const params = {
+    model: CLAUDE_MODEL, max_tokens: maxTokens,
+    output_config: { effort, format: { type: "json_schema", schema } },
+    messages: [{ role: "user", content: prompt }],
+  };
+  let res;
+  try {
+    // Server-side fallback: if the model declines, the API retries on a fallback model in the same call.
+    res = await client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }, { signal });
+  } catch (e) {
+    if (e instanceof Anthropic.APIUserAbortError || signal?.aborted) throw new ClaudeError("cancelled");
+    if (e instanceof Anthropic.AuthenticationError) throw new ClaudeError("auth");
+    if (e instanceof Anthropic.PermissionDeniedError) throw new ClaudeError("auth");
+    if (e instanceof Anthropic.RateLimitError) throw new ClaudeError("rate_limited");
+    if (e instanceof Anthropic.BadRequestError) {
+      if (/credit balance/i.test(e.message)) throw new ClaudeError("credits");
+      if (/fallback/i.test(e.message)) {
+        // Older API surface without the fallback beta: retry plainly once.
+        try { res = await client.messages.create(params, { signal }); } catch (e2) { throw new ClaudeError("failed", e2.message); }
+      } else throw new ClaudeError("failed", e.message);
+    } else if (e instanceof Anthropic.APIConnectionError) throw new ClaudeError("network");
+    else throw new ClaudeError("failed", e?.message);
+  }
+  if (res.stop_reason === "refusal") throw new ClaudeError("refusal");
+  const text = res.content.filter(b => b.type === "text").map(b => b.text).join("");
+  try { return JSON.parse(text); } catch (e) { throw new ClaudeError("failed", "unreadable reply"); }
+}
+function claudeErrMsg(e) {
+  switch (e?.code) {
+    case "no_key": return "Add your Anthropic API key in Settings (⚙︎) to use this.";
+    case "auth": return "Your Anthropic API key didn't work. Check it in Settings (⚙︎).";
+    case "credits": return "Your Anthropic account is out of credits. Add some at platform.claude.com.";
+    case "rate_limited": return "Too many requests just now. Try again in a minute.";
+    case "network": return "Can't reach Claude right now. Check your connection.";
+    case "refusal": return "Claude couldn't help with that one. Try rewording it.";
+    default: return "That didn't work. Try again.";
+  }
+}
+
+/* ---------- voice: speech recognition (dictation) ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const D = { rec: null, active: false, target: null, ok: !!SR && LS.get("shelf.micOff") !== "1" };
+function showMics() {
+  document.querySelectorAll("[data-mic]").forEach(b => b.hidden = !D.ok);
+  document.querySelectorAll("[data-mic-note]").forEach(n => n.hidden = D.ok);
+}
+function setMicUI() {
+  document.querySelectorAll("[data-mic]").forEach(b => {
+    const on = D.active && b.dataset.mic === D.target;
+    b.classList.toggle("listening", on);
+    if (b.dataset.label) b.querySelector("span").textContent = on ? "Stop" : b.dataset.label;
+  });
+}
+function micToggle(targetId) {
+  if (!D.ok) return;
+  if (D.active && D.target === targetId) { D.rec.stop(); return; }
+  if (D.active) { try { D.rec.abort(); } catch (e) {} }
+  stopSpeaking();
+  const el = document.getElementById(targetId); if (!el) return;
+  const partial = document.getElementById(targetId + "-partial");
+  const base = el.value.replace(/\s+$/, "");
+  const r = new SR();
+  r.lang = navigator.language || "en-US"; r.continuous = true; r.interimResults = true;
+  D.rec = r; D.target = targetId; D.active = true; setMicUI();
+  r.onresult = (e) => {
+    let fin = "", interim = "";
+    for (let i = 0; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t; else interim += t; }
+    fin = fin.trim();
+    el.value = base && fin ? base + " " + fin : (base || fin);
+    if (partial) partial.textContent = interim;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  r.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      D.ok = false; showMics();
+      toast("Voice input is off here. You can type, or use the mic on your keyboard.");
+    } else if (e.error === "no-speech") toast("Didn't catch anything. Tap the mic and try again.");
+    else if (e.error !== "aborted") toast("The microphone stopped. Tap it to try again.");
+  };
+  r.onend = () => { if (D.rec !== r) return; D.active = false; if (partial) partial.textContent = ""; setMicUI(); };
+  try { r.start(); } catch (e) { D.active = false; setMicUI(); toast("The microphone didn't start. Try again."); }
+}
+function stopDictation() { if (D.active && D.rec) { try { D.rec.stop(); } catch (e) {} } }
+
+/* ---------- voice: reading questions aloud ---------- */
+const TTS = "speechSynthesis" in window ? window.speechSynthesis : null;
+function voices() { if (!TTS) return []; const lang = (navigator.language || "en").slice(0, 2); return TTS.getVoices().filter(v => v.lang && v.lang.toLowerCase().startsWith(lang)); }
+function pickVoice() {
+  const vs = voices();
+  return vs.find(v => v.name === S.voice) || vs.find(v => /premium|enhanced|natural|neural/i.test(v.name)) || vs.find(v => v.default) || vs[0] || null;
+}
+function say(text) {
+  if (!TTS || !S.speak || !text) return;
+  try { TTS.cancel(); const u = new SpeechSynthesisUtterance(text); const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; } u.rate = 1; TTS.speak(u); } catch (e) {}
+}
+function stopSpeaking() { if (TTS) try { TTS.cancel(); } catch (e) {} }
+function refreshSpeakToggle() { const b = $("#speak-toggle"); if (b) { b.hidden = !TTS; b.setAttribute("aria-pressed", S.speak ? "true" : "false"); b.textContent = S.speak ? "🔊 Reading questions aloud" : "🔈 Read questions aloud"; } }
+if (TTS) TTS.onvoiceschanged = () => { if ($("#voice-select")) fillVoices(); };
+
+/* ---------- filters ---------- */
+function matches(it) {
+  const f = S.filter;
+  if (f.rec !== "all" && it.rec !== f.rec) return false;
+  if (f.tag && ![...(it.moods || []), ...(it.genres || [])].map(x => x.toLowerCase()).includes(f.tag)) return false;
+  if (f.q) { const hay = [it.title, it.creator, it.summary, it.standout, it.recFor, it.notFor, ...(it.moods||[]), ...(it.genres||[])].join(" ").toLowerCase(); if (!hay.includes(f.q.toLowerCase())) return false; }
+  return true;
+}
+const byFinished = (a, b) => (b.finishedOn || b.createdAt || "").localeCompare(a.finishedOn || a.createdAt || "");
+const byCreated = (a, b) => (b.createdAt || "").localeCompare(a.createdAt || "");
+const starStr = (n) => n ? "★".repeat(n) + "☆".repeat(5 - n) : "";
+
+/* ---------- render shelves ---------- */
+function render() {
+  const books = S.items.filter(i => i.kind === "book"), movies = S.items.filter(i => i.kind === "movie");
+  const fin = (a) => a.filter(i => i.status !== "want");
+  const rec = S.items.filter(i => i.rec === "yes").length;
+  $("#stats").textContent = S.items.length ? `${fin(books).length} books read · ${fin(movies).length} movies watched · ${rec} recommended` : "Books read and movies watched, in my own words.";
+  $("#books-count").textContent = books.length ? `${fin(books).length} read · ${books.length - fin(books).length} on the list` : "";
+  $("#movies-count").textContent = movies.length ? `${fin(movies).length} watched · ${movies.length - fin(movies).length} on the list` : "";
+
+  const tags = new Set(); S.items.forEach(i => [...(i.moods||[]), ...(i.genres||[])].forEach(t => t && tags.add(t.toLowerCase())));
+  const sel = $("#mood-filter"); const cur = sel.value;
+  sel.innerHTML = `<option value="">Any mood or genre</option>` + [...tags].sort().map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+  sel.value = tags.has(cur) ? cur : ""; S.filter.tag = sel.value;
+
+  const filtering = S.filter.rec !== "all" || S.filter.tag || S.filter.q;
+  shelf("#books-finished", books.filter(i => i.status !== "want"), "book", "finished", filtering);
+  shelf("#books-want", books.filter(i => i.status === "want"), "book", "want", filtering);
+  shelf("#movies-finished", movies.filter(i => i.status !== "want"), "movie", "finished", filtering);
+  shelf("#movies-want", movies.filter(i => i.status === "want"), "movie", "want", filtering);
+}
+function shelf(sel, list, kind, status, filtering) {
+  const el = $(sel);
+  const shown = list.filter(matches).sort(status === "want" ? byCreated : byFinished);
+  if (!S.loaded) { el.innerHTML = `<div class="empty-shelf">Taking your ${kind === "book" ? "books" : "movies"} down from the shelf…</div>`; return; }
+  if (!shown.length) {
+    const msg = filtering && list.length ? "Nothing here matches your filters." :
+      status === "want" ? (kind === "book" ? "Books you mean to read go here." : "Movies you mean to watch go here.") :
+      (kind === "book" ? "Finish a book and it lands here." : "Watch a movie and it lands here.");
+    const ghosts = kind === "book" ? [120,150,135].map(h => `<span class="ghost-spine" style="height:${h}px"></span>`).join("") : "";
+    const btn = filtering && list.length ? "" : (status === "want" ? `<button type="button" data-quick="${kind}:want">Add one</button>` : `<button type="button" data-new="${kind}">Log one</button>`);
+    el.innerHTML = `<div class="empty-shelf">${ghosts}<span>${msg}</span>${btn}</div>`;
+    return;
+  }
+  el.innerHTML = shown.map(i => kind === "book" ? spineHTML(i) : posterHTML(i)).join("");
+}
+function spineHTML(i) {
+  const h = hash(i.title || i.id); const [bg, fg] = CLOTH[h % CLOTH.length];
+  const len = (i.title || "").length; const w = Math.max(34, Math.min(58, 26 + len * 1.1)); const ht = 150 + (h >> 4) % 46;
+  const label = `${i.title}${i.creator ? " by " + i.creator : ""}${i.rec ? ", " + REC[i.rec] : ""}${i.stars ? ", " + i.stars + " stars" : ""}`;
+  return `<button class="spine" type="button" data-open="${esc(i.id)}" title="${esc(label)}" aria-label="${esc(label)}" style="width:${w}px;height:${ht}px;background:${bg};color:${fg}">
+    <span class="band"></span>${i.status === "want" ? `<span class="ribbon"></span>` : ""}<span class="st">${esc(i.title)}</span>
+    ${i.status !== "want" ? `<span class="dot ${esc(i.rec || "none")}"></span>` : ""}</button>`;
+}
+function posterHTML(i) {
+  const h = hash(i.title || i.id); const [a, b] = POSTER[h % POSTER.length]; const ang = 140 + (h >> 3) % 80;
+  const label = `${i.title}${i.creator ? ", directed by " + i.creator : ""}${i.rec ? ", " + REC[i.rec] : ""}${i.stars ? ", " + i.stars + " stars" : ""}`;
+  return `<button class="poster ${i.status === "want" ? "want" : ""}" type="button" data-open="${esc(i.id)}" aria-label="${esc(label)}" style="background:linear-gradient(${ang}deg,${a},${b})">
+    ${i.status === "want" ? `<span class="ribbon"></span>` : (i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : "")}
+    <span class="pt">${esc(i.title)}</span>
+    ${i.creator || i.year ? `<span class="pd">${esc(i.creator || "")}${i.creator && i.year ? " · " : ""}${esc(i.year || "")}</span>` : ""}
+    ${i.stars ? `<span class="ps">${starStr(i.stars)}</span>` : ""}</button>`;
+}
+
+/* ---------- dialog ---------- */
+const dlg = $("#dlg");
+function openDialog(html) { $("#dlg-inner").innerHTML = html; showMics(); setMicUI(); refreshSpeakToggle(); if (!dlg.open) dlg.showModal(); }
+function closeDialog() { stopDictation(); stopSpeaking(); if (S.ivAbort) S.ivAbort.abort(); dlg.close(); S.iv = null; S.editing = null; }
+dlg.addEventListener("cancel", (e) => { e.preventDefault(); closeDialog(); });
+dlg.addEventListener("click", (e) => { if (e.target === dlg) closeDialog(); });
+const closeBtn = `<button class="btn ghost icon-btn" type="button" data-act="close" aria-label="Close">✕</button>`;
+
+/* ---------- detail ---------- */
+function openDetail(id) {
+  const i = S.items.find(x => x.id === id); if (!i) return;
+  const kindWord = i.kind === "book" ? "Book" : "Movie";
+  const finishedWord = i.kind === "book" ? "Read" : "Watched";
+  const tags = [...(i.moods || []), ...(i.genres || [])];
+  const qa = (i.interview || []).filter(x => x.a);
+  openDialog(`
+    <div class="dlg-head"><div class="brand" style="gap:6px"><span class="label">${kindWord}${i.status === "want" ? (i.kind === "book" ? " · Want to read" : " · Want to watch") : ""}</span>
+      <h2>${esc(i.title)}</h2><span class="muted">${esc([i.creator, i.year].filter(Boolean).join(" · "))}</span></div>${closeBtn}</div>
+    <div class="dlg-body">
+      <div class="meta-row">
+        ${i.status === "want" ? `<span class="badge want">On my list</span>` : i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : ""}
+        ${i.stars ? `<span class="stars" aria-label="${i.stars} out of 5 stars">${starStr(i.stars)}</span>` : ""}
+        ${i.finishedOn && i.status !== "want" ? `<span class="muted" style="font-size:13px">${finishedWord} ${esc(fmtDate(i.finishedOn))}</span>` : ""}
+      </div>
+      ${tags.length ? `<div class="meta-row">${tags.map(t => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : ""}
+      ${i.standout ? `<p class="quote">“${esc(i.standout)}”</p>` : ""}
+      ${i.summary ? `<div class="field"><span class="label">My take</span><p class="prose">${esc(i.summary)}</p></div>` : ""}
+      ${i.recFor || i.notFor ? `<div class="grid2">${i.recFor ? `<div class="field"><span class="label">Who it's for</span><p class="prose">${esc(i.recFor)}</p></div>` : ""}${i.notFor ? `<div class="field"><span class="label">Skip it if</span><p class="prose">${esc(i.notFor)}</p></div>` : ""}</div>` : ""}
+      ${i.blurb ? `<div class="blurb"><span class="label">Rec to send a friend</span><p id="blurb-text">${esc(i.blurb)}</p><div><button class="btn" type="button" data-act="copy-blurb">Copy</button></div></div>` : ""}
+      ${qa.length ? `<details class="more"><summary>Interview (${qa.length} answers)</summary><div class="qa">${qa.map(x => `<div><b>${esc(x.q)}</b><p>${esc(x.a)}</p></div>`).join("")}</div></details>` : ""}
+      ${!i.summary && !qa.length && i.status !== "want" ? `<p class="muted" style="margin:0">Quick-added. Do the interview to capture your thoughts while you still remember them.</p>` : ""}
+    </div>
+    <div class="dlg-foot">
+      <button class="btn danger ghost" type="button" data-act="delete" data-id="${esc(i.id)}">Delete</button>
+      <div class="right">
+        <button class="btn" type="button" data-act="edit" data-id="${esc(i.id)}">Edit</button>
+        <button class="btn primary" type="button" data-act="interview-existing" data-id="${esc(i.id)}">${i.status === "want" ? "I finished it" : (qa.length ? "Redo interview" : "Start interview")}</button>
+      </div></div>`);
+}
+function fmtDate(s) { try { return new Date(s + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); } catch (e) { return s; } }
+
+/* ---------- item form (quick add, edit, review after interview) ---------- */
+function openForm(item, opts = {}) {
+  S.editing = { ...item };
+  const it = S.editing;
+  const title = opts.title || (item.id ? "Edit entry" : "Quick add");
+  const isMovie = it.kind === "movie";
+  openDialog(`
+    <div class="dlg-head"><h2>${esc(title)}</h2>${closeBtn}</div>
+    <form class="dlg-body" id="item-form" novalidate>
+      ${opts.note ? `<p class="muted" style="margin:0">${esc(opts.note)}</p>` : ""}
+      <div class="grid2">
+        <div class="field"><span class="label">Type</span><div class="opts" data-group="kind">${opt("kind","book","Book",it.kind)}${opt("kind","movie","Movie",it.kind)}</div></div>
+        <div class="field"><span class="label">Shelf</span><div class="opts" data-group="status">${opt("status","finished",isMovie?"Watched":"Read",it.status)}${opt("status","want","Want to",it.status)}</div></div>
+      </div>
+      <div class="field"><label class="label" for="f-title">Title</label><input type="text" id="f-title" value="${esc(it.title)}" required></div>
+      <div class="grid2">
+        <div class="field"><label class="label" for="f-creator" id="f-creator-l">${isMovie ? "Director" : "Author"}</label><input type="text" id="f-creator" value="${esc(it.creator)}"></div>
+        <div class="field"><label class="label" for="f-year">Year</label><input type="text" inputmode="numeric" id="f-year" value="${esc(it.year)}"></div>
+      </div>
+      <div class="finished-only" ${it.status === "want" ? "hidden" : ""} style="display:flex;flex-direction:column;gap:16px">
+        <div class="grid2">
+          <div class="field"><span class="label">Rating</span><div class="starpick" id="f-stars">${[1,2,3,4,5].map(n => `<button type="button" data-star="${n}" class="${(it.stars||0) >= n ? "on" : ""}" aria-label="${n} star${n>1?"s":""}">★</button>`).join("")}</div></div>
+          <div class="field"><label class="label" for="f-date">${isMovie ? "Watched on" : "Finished on"}</label><input type="date" id="f-date" value="${esc(it.finishedOn || today())}"></div>
+        </div>
+        <div class="field"><span class="label">Would I recommend it?</span><div class="opts" data-group="rec">${opt("rec","yes","✓ Recommend",it.rec,"r-yes")}${opt("rec","depends","~ Depends",it.rec,"r-depends")}${opt("rec","no","✕ Skip",it.rec,"r-no")}</div></div>
+        <div class="field"><span class="label">Moods</span><div class="opts" id="f-moods">${[...new Set([...MOODS, ...(it.moods||[])])].map(m => `<button type="button" class="opt" data-mood="${esc(m)}" aria-pressed="${(it.moods||[]).includes(m)}">${esc(m)}</button>`).join("")}</div></div>
+        <details class="more" ${opts.expand ? "open" : ""}><summary>My notes</summary><div>
+          <div class="field"><label class="label" for="f-genres">Genres (comma separated)</label><input type="text" id="f-genres" value="${esc((it.genres||[]).join(", "))}" placeholder="literary fiction, mystery"></div>
+          <div class="field"><label class="label" for="f-summary">My take</label><textarea id="f-summary">${esc(it.summary)}</textarea></div>
+          <div class="field"><label class="label" for="f-standout">What stuck with me</label><input type="text" id="f-standout" value="${esc(it.standout)}"></div>
+          <div class="grid2">
+            <div class="field"><label class="label" for="f-recfor">Who it's for</label><textarea id="f-recfor" style="min-height:64px">${esc(it.recFor)}</textarea></div>
+            <div class="field"><label class="label" for="f-notfor">Skip it if</label><textarea id="f-notfor" style="min-height:64px">${esc(it.notFor)}</textarea></div>
+          </div>
+          <div class="field"><label class="label" for="f-blurb">Rec to send a friend</label><textarea id="f-blurb" style="min-height:64px">${esc(it.blurb)}</textarea></div>
+        </div></details>
+      </div>
+      <p class="muted" id="form-err" style="margin:0;color:var(--no)" hidden></p>
+    </form>
+    <div class="dlg-foot"><div class="right">
+      <button class="btn ghost" type="button" data-act="close">Cancel</button>
+      <button class="btn primary" type="button" data-act="save-form">Save to shelf</button>
+    </div></div>`);
+  setTimeout(() => { if (!it.title) $("#f-title")?.focus(); }, 30);
+}
+function opt(group, val, label, cur, cls = "") { return `<button type="button" class="opt ${cls}" data-opt="${group}" data-val="${val}" aria-pressed="${cur === val}">${label}</button>`; }
+function readForm() {
+  const it = S.editing;
+  it.title = $("#f-title").value.trim(); it.creator = $("#f-creator").value.trim(); it.year = $("#f-year").value.trim();
+  if (it.status !== "want") {
+    it.finishedOn = $("#f-date").value || today();
+    it.genres = $("#f-genres").value.split(",").map(s => s.trim()).filter(Boolean);
+    it.summary = $("#f-summary").value.trim(); it.standout = $("#f-standout").value.trim();
+    it.recFor = $("#f-recfor").value.trim(); it.notFor = $("#f-notfor").value.trim(); it.blurb = $("#f-blurb").value.trim();
+    it.moods = [...document.querySelectorAll("#f-moods [data-mood][aria-pressed=true]")].map(b => b.dataset.mood);
+  }
+  return it;
+}
+async function submitForm(btn) {
+  const it = readForm();
+  const err = $("#form-err");
+  if (!it.title) { err.textContent = "Add a title to save."; err.hidden = false; $("#f-title").focus(); return; }
+  if (it.status !== "want" && !it.rec) { err.textContent = "Pick Recommend, Depends or Skip to save."; err.hidden = false; return; }
+  btn.disabled = true; btn.textContent = "Saving…";
+  const id = await saveItem(it);
+  if (id) { closeDialog(); toast(`Saved “${it.title}” to your shelf`); }
+  else { btn.disabled = false; btn.textContent = "Save to shelf"; }
+}
+
+/* ---------- interview ---------- */
+function fallbackQs(kind, title) {
+  const m = kind === "movie";
+  return [
+    `You just finished ${title}. What's your gut reaction?`,
+    `What ${m ? "scene" : "moment"} has stuck with you the most?`,
+    `How did it make you feel while you were ${m ? "watching" : "reading"} it?`,
+    m ? "What did you think of the characters and the performances?" : "What did you think of the characters?",
+    "Was there anything that didn't work for you?",
+    `What does it remind you of? Other books or movies, good or bad.`,
+    "Who would you recommend it to, and who should skip it?",
+    m ? "Would you rewatch it? Why or why not?" : "Would you reread it? Why or why not?",
+  ];
+}
+function startSetup(prefill = {}) {
+  const k = prefill.kind || "book";
+  S.iv = { base: { kind: k, title: "", creator: "", year: "", ...prefill }, qa: [], n: 0 };
+  const b = S.iv.base;
+  openDialog(`
+    <div class="dlg-head"><h2>What did you finish?</h2>${closeBtn}</div>
+    <form class="dlg-body" id="setup-form">
+      <div class="field"><span class="label">Type</span><div class="opts" data-group="ivkind">${opt("ivkind","book","Book",b.kind)}${opt("ivkind","movie","Movie",b.kind)}</div></div>
+      <div class="field"><label class="label" for="s-title">Title</label><input type="text" id="s-title" value="${esc(b.title)}" autocomplete="off"></div>
+      <div class="grid2">
+        <div class="field"><label class="label" for="s-creator" id="s-creator-l">${b.kind === "movie" ? "Director" : "Author"} (optional)</label><input type="text" id="s-creator" value="${esc(b.creator)}"></div>
+        <div class="field"><label class="label" for="s-year">Year (optional)</label><input type="text" inputmode="numeric" id="s-year" value="${esc(b.year)}"></div>
+      </div>
+      <p class="muted" style="margin:0">Next, Shelf asks you 6 to 10 questions, one at a time. Answer out loud with the mic or type. At the end it drafts your rating, tags and recommendation for you to check.</p>
+      ${apiKey() ? "" : `<p class="muted" style="margin:0">No Anthropic API key on this device, so you'll get Shelf's standard questions and fill in the rating yourself. Add a key in Settings for questions tailored to your answers.</p>`}
+      <p class="muted" id="setup-err" style="margin:0;color:var(--no)" hidden>Add a title to start.</p>
+      <button type="submit" hidden></button>
+    </form>
+    <div class="dlg-foot"><div class="right"><button class="btn ghost" type="button" data-act="close">Cancel</button><button class="btn primary" type="button" data-act="begin-iv">Start the interview</button></div></div>`);
+  setTimeout(() => { if (!b.title) $("#s-title")?.focus(); }, 30);
+}
+function beginInterview() {
+  const t = $("#s-title").value.trim();
+  if (!t) { $("#setup-err").hidden = false; $("#s-title").focus(); return; }
+  Object.assign(S.iv.base, { title: t, creator: $("#s-creator").value.trim(), year: $("#s-year").value.trim() });
+  S.iv.n = 1; S.iv.current = fallbackQs(S.iv.base.kind, t)[0];
+  renderQuestion(); say(S.iv.current); // spoken inside the tap, which also unlocks speech on iPhone
+}
+const MAX_Q = 10, MIN_Q = 6;
+function renderQuestion(thinking = false) {
+  const iv = S.iv; const total = Math.max(8, iv.n);
+  const bars = Array.from({ length: Math.min(MAX_Q, total) }, (_, k) => `<i class="${k < iv.n - 1 ? "done" : k === iv.n - 1 ? "now" : ""}"></i>`).join("");
+  openDialog(`
+    <div class="dlg-head"><div class="brand" style="gap:4px;min-width:0"><span class="label">${iv.base.kind === "movie" ? "Movie" : "Book"} · Question ${iv.n}</span><h2>${esc(iv.base.title)}</h2></div>${closeBtn}</div>
+    <div class="dlg-body">
+      <div class="iv-progress" aria-hidden="true">${bars}</div>
+      ${thinking ? `<div class="thinking">Thinking of the next question…</div>` : `
+      <div class="iv-q" id="iv-q">${esc(iv.current)}</div>
+      <div class="field iv-answer"><label class="sr" for="iv-a">Your answer</label>
+        <textarea id="iv-a" placeholder="Tap the mic and talk, or type here.">${esc(iv.draft || "")}</textarea>
+        <div class="partial" id="iv-a-partial" aria-live="polite"></div></div>
+      <div class="mic-big">
+        <button class="btn mic primary" type="button" data-mic="iv-a" data-label="Answer out loud" hidden>🎙 <span>Answer out loud</span></button>
+        <span class="muted" data-mic-note style="font-size:13px">Voice answers aren't available in this browser. Type, or tap the mic on your keyboard to dictate.</span>
+        <button class="btn ghost" type="button" id="speak-toggle" data-act="speak-toggle" hidden></button>
+      </div>`}
+    </div>
+    ${thinking ? "" : `<div class="dlg-foot">
+      <button class="btn ghost" type="button" data-act="iv-done">${iv.qa.filter(x => x.a).length ? "Wrap up now" : "Cancel"}</button>
+      <div class="right"><button class="btn" type="button" data-act="iv-skip">Skip</button><button class="btn primary" type="button" data-act="iv-next">Next question →</button></div></div>`}`);
+}
+const Q_SCHEMA = { type: "object", properties: { question: { type: "string" }, done: { type: "boolean" } }, required: ["question", "done"], additionalProperties: false };
+async function nextQuestion(skip) {
+  stopDictation(); stopSpeaking();
+  const iv = S.iv; const a = skip ? "" : ($("#iv-a")?.value || "").trim();
+  iv.qa.push({ q: iv.current, a }); iv.draft = "";
+  if (iv.n >= MAX_Q) return finishInterview();
+  iv.n += 1;
+  let q = null, done = false;
+  if (apiKey()) {
+    renderQuestion(true);
+    S.ivAbort = new AbortController();
+    try {
+      const r = await claudeJSON(questionPrompt(iv), Q_SCHEMA, { effort: "low", signal: S.ivAbort.signal, maxTokens: 4000 });
+      if (r && typeof r.question === "string" && r.question.trim()) q = r.question.trim();
+      done = !!(r && r.done) && iv.n > MIN_Q;
+    } catch (e) {
+      if (e?.code === "cancelled") return;
+      if (e?.code !== "failed" && e?.code !== "network") toast(claudeErrMsg(e));
+    }
+    if (S.iv !== iv) return;
+  }
+  if (done) return finishInterview();
+  if (!q) { const fb = fallbackQs(iv.base.kind, iv.base.title); if (iv.n > fb.length) return finishInterview(); q = fb[iv.n - 1]; }
+  iv.current = q; renderQuestion(); say(q);
+}
+function questionPrompt(iv) {
+  const b = iv.base; const w = b.kind === "movie" ? "movie" : "book";
+  return `You are the friendly interviewer inside "Shelf", a personal journal where someone records their thoughts on books and movies so they can give good recommendations later.
+
+They just finished the ${w} "${b.title}"${b.creator ? ` (${b.kind === "movie" ? "directed by" : "by"} ${b.creator})` : ""}${b.year ? `, ${b.year}` : ""}.
+
+Interview so far:
+${iv.qa.map((x, k) => `Q${k + 1}: ${x.q}\nA${k + 1}: ${x.a || "(skipped)"}`).join("\n\n")}
+
+Write question number ${iv.n} of a 6–10 question interview. Guidelines:
+- One question, one or two short sentences, warm and conversational, like a friend who also knows this ${w}. It will be read aloud.
+- Use what you know about this ${w} (characters, scenes, themes) to make questions specific, and react briefly to their last answer when natural.
+- If their last answer was rich, a follow-up is good. If it was short or skipped, move to a new angle.
+- Over the whole interview, cover: overall reaction, a standout moment, feelings, characters${b.kind === "movie" ? " or performances" : ""}, what didn't work, comparisons to other ${w}s, who it's for and who should skip it, and whether they'd ${b.kind === "movie" ? "rewatch" : "reread"} it. Don't repeat covered ground.
+- If at least 6 questions are answered and the important ground (especially who it's for) is covered, set done to true.`;
+}
+const SUM_SCHEMA = { type: "object", additionalProperties: false,
+  required: ["creator","year","stars","rec","recFor","notFor","moods","genres","summary","standout","blurb"],
+  properties: {
+    creator: { type: "string" }, year: { type: "string" }, stars: { type: "integer", enum: [1,2,3,4,5] },
+    rec: { type: "string", enum: ["yes","depends","no"] }, recFor: { type: "string" }, notFor: { type: "string" },
+    moods: { type: "array", items: { type: "string" } }, genres: { type: "array", items: { type: "string" } },
+    summary: { type: "string" }, standout: { type: "string" }, blurb: { type: "string" } } };
+async function finishInterview() {
+  stopDictation(); stopSpeaking();
+  const iv = S.iv; if (!iv) return;
+  if (iv.n && $("#iv-a")) { const a = $("#iv-a").value.trim(); if (a && !iv.qa.some(x => x.q === iv.current)) iv.qa.push({ q: iv.current, a }); }
+  const answered = iv.qa.filter(x => x.a);
+  const base = { ...iv.base, status: "finished", finishedOn: iv.base.finishedOn || today(), interview: iv.qa };
+  delete base.draft;
+  if (!answered.length) { closeDialog(); return; }
+  let draft = {}, drafted = false;
+  if (apiKey()) {
+    openDialog(`<div class="dlg-head"><h2>${esc(iv.base.title)}</h2>${closeBtn}</div><div class="dlg-body"><div class="thinking">Filing your thoughts: drafting your rating, tags and rec…</div></div>`);
+    S.ivAbort = new AbortController();
+    try { draft = await claudeJSON(summaryPrompt(iv), SUM_SCHEMA, { effort: "medium", signal: S.ivAbort.signal }) || {}; drafted = true; }
+    catch (e) { if (e?.code === "cancelled") return; toast(claudeErrMsg(e)); draft = {}; }
+    if (S.iv !== iv) return;
+  }
+  const item = { ...base,
+    creator: base.creator || str(draft.creator), year: base.year || str(draft.year),
+    stars: [1,2,3,4,5].includes(Math.round(draft.stars)) ? Math.round(draft.stars) : base.stars,
+    rec: ["yes","depends","no"].includes(draft.rec) ? draft.rec : base.rec,
+    moods: arr(draft.moods).length ? arr(draft.moods).map(m => m.toLowerCase()).slice(0, 5) : (base.moods || []),
+    genres: arr(draft.genres).length ? arr(draft.genres).slice(0, 4) : (base.genres || []),
+    summary: str(draft.summary) || base.summary || "", standout: str(draft.standout) || base.standout || "", recFor: str(draft.recFor) || base.recFor || "", notFor: str(draft.notFor) || base.notFor || "", blurb: str(draft.blurb) || base.blurb || "" };
+  openForm(item, { title: "Check and save", expand: true, note: drafted ? "Here's a draft built from your answers. Change anything that isn't right, then save." : "Fill in your rating and recommendation, then save. Your interview answers are saved with it." });
+}
+const str = (v) => typeof v === "string" ? v.trim() : (typeof v === "number" ? String(v) : "");
+const arr = (v) => Array.isArray(v) ? v.filter(x => typeof x === "string" && x.trim()).map(x => x.trim()) : [];
+function summaryPrompt(iv) {
+  const b = iv.base; const w = b.kind === "movie" ? "movie" : "book";
+  return `Someone just finished the ${w} "${b.title}"${b.creator ? ` by ${b.creator}` : ""} and answered interview questions about it. File their thoughts for their personal recommendation journal.
+
+Interview:
+${iv.qa.filter(x => x.a).map(x => `Q: ${x.q}\nA: ${x.a}`).join("\n\n")}
+
+Fill in each field. Write summary, standout, recFor, notFor and blurb in THEIR voice (first person, their words and tone where possible). Never invent opinions they didn't express.
+- creator: the ${b.kind === "movie" ? "director" : "author"} if you know it, else ""
+- year: release or publication year if you know it, else ""
+- stars: 1-5, inferred from their enthusiasm
+- rec: "yes", "depends" or "no"
+- recFor: who they'd recommend it to, one sentence
+- notFor: who should skip it, one sentence, or ""
+- moods: 2-4 lowercase words, preferring: ${MOODS.join(", ")}
+- genres: 1-3 short genre labels
+- summary: 2-3 sentences, their overall take
+- standout: the moment or idea that stuck with them most, under 20 words, close to their own words
+- blurb: 1-2 sentences they could text a friend recommending (or warning about) it`;
+}
+
+/* ---------- ask my shelf ---------- */
+const ASK_SCHEMA = { type: "object", additionalProperties: false, required: ["intro", "picks"],
+  properties: { intro: { type: "string" }, picks: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: { type: "string" }, why: { type: "string" } } } } } };
+async function ask(q) {
+  q = q.trim(); if (!q) return;
+  const box = $("#answer"); box.hidden = false;
+  if (!S.items.length) { box.innerHTML = `<p class="muted">Your shelves are empty. Log a few books or movies and Shelf can pull recommendations from your own notes.</p>`; return; }
+  if (!apiKey()) { box.innerHTML = `<p class="muted">Add your Anthropic API key in Settings (⚙︎) to ask your shelf. Until then, the filters and search below work.</p>`; return; }
+  stopDictation();
+  box.innerHTML = `<div class="thinking">Looking through your shelves…</div>`;
+  $("#ask-btn").disabled = true;
+  const lib = S.items.map(i => ({ id: i.id, kind: i.kind, shelf: i.status === "want" ? "want-to" : "finished", title: i.title, creator: i.creator, year: i.year, stars: i.stars, rec: i.rec, recFor: i.recFor, notFor: i.notFor, moods: i.moods, genres: i.genres, myTake: i.summary, standout: i.standout }));
+  const prompt = `You help someone answer recommendation requests using ONLY their own personal shelf of books and movies and their notes.
+
+Request: "${q}"
+
+Their shelf (JSON):
+${JSON.stringify(lib)}
+
+Pick up to 4 items from "finished" that best fit the request, favoring rec "yes", then "depends" when the request matches who it's for. Never pick rec "no" unless the request asks what to avoid. Respect kind (book vs movie) when the request names one. Only mention a "want-to" item in the intro if nothing finished fits. If nothing fits, return no picks and say so kindly in the intro.
+"intro" is one short sentence. For each pick, "id" is the item's id and "why" is 1-2 sentences explaining the fit, drawing on their own notes (myTake, recFor, standout), written to them in second person ("You loved…").`;
+  try {
+    const r = await claudeJSON(prompt, ASK_SCHEMA, { effort: "medium" });
+    const picks = (r && Array.isArray(r.picks) ? r.picks : []).filter(p => p && S.items.some(i => i.id === p.id));
+    box.innerHTML = `${r && r.intro ? `<p>${esc(r.intro)}</p>` : ""}${picks.length ? `<div class="picks">${picks.map(p => pickHTML(S.items.find(i => i.id === p.id), p.why)).join("")}</div>` : (r && r.intro ? "" : `<p class="muted">Nothing on your shelf fits that yet.</p>`)}`;
+  } catch (e) {
+    box.innerHTML = `<p class="muted">${esc(claudeErrMsg(e))}</p>`;
+  } finally { $("#ask-btn").disabled = false; }
+}
+function pickHTML(i, why) {
+  return `<div class="pick"><div class="row"><span class="label">${i.kind === "movie" ? "Movie" : "Book"}</span>${i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : ""}${i.stars ? `<span class="stars">${starStr(i.stars)}</span>` : ""}</div>
+    <span class="t" role="button" tabindex="0" data-open="${esc(i.id)}">${esc(i.title)}${i.creator ? ` <span class="muted" style="font-weight:400">· ${esc(i.creator)}</span>` : ""}</span>
+    <span class="why">${esc(why || "")}</span>
+    ${i.blurb ? `<div><button class="btn" type="button" data-copy="${esc(i.blurb)}">Copy rec</button></div>` : ""}</div>`;
+}
+
+/* ---------- settings ---------- */
+function openSettings() {
+  const key = apiKey();
+  openDialog(`
+    <div class="dlg-head"><div class="brand" style="gap:4px"><span class="label">Settings</span><h2>This device</h2></div>${closeBtn}</div>
+    <div class="dlg-body">
+      <div class="field">
+        <label class="label" for="set-key">Anthropic API key</label>
+        <input type="password" id="set-key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" value="${esc(key)}">
+        <span class="muted" style="font-size:13px">Powers the interview questions, the drafted rating and tags, and Ask my shelf. It's kept only in this browser on this device and sent only to Anthropic. Create one at platform.claude.com → API keys.</span>
+        <div class="row-btns"><button class="btn primary" type="button" data-act="key-save">Save key</button><button class="btn" type="button" data-act="key-test">Test key</button>${key ? `<button class="btn ghost danger" type="button" data-act="key-clear">Remove key</button>` : ""}</div>
+        <span id="key-status" aria-live="polite"></span>
+      </div>
+      <hr class="sep">
+      <div class="field">
+        <span class="label">Voice</span>
+        <label class="check"><input type="checkbox" id="set-speak" ${S.speak ? "checked" : ""} ${TTS ? "" : "disabled"}><span>Read interview questions aloud${TTS ? "" : " (not available in this browser)"}</span></label>
+        ${TTS ? `<label class="label" for="voice-select" style="margin-top:6px">Reading voice</label><select id="voice-select"></select>` : ""}
+        <label class="check"><input type="checkbox" id="set-mic" ${D.ok ? "checked" : ""} ${SR ? "" : "disabled"}><span>Show the mic button for spoken answers${SR ? "" : " (this browser has no speech recognition; use your keyboard's mic instead)"}</span></label>
+      </div>
+      <hr class="sep">
+      <div class="field">
+        <span class="label">Your data</span>
+        <span class="muted" style="font-size:14px">Signed in as ${esc(S.user?.email || "")}. ${S.items.length} entries.</span>
+        <div class="row-btns">
+          <button class="btn" type="button" data-act="export">Download a backup</button>
+          <label class="btn" for="import-file" style="cursor:pointer">Import entries…</label>
+          <input type="file" id="import-file" accept="application/json,.json" hidden>
+        </div>
+        <span id="import-status" aria-live="polite" class="muted" style="font-size:14px"></span>
+      </div>
+      <hr class="sep">
+      <div class="field">
+        <label class="label" for="new-pass">Change password</label>
+        <input type="text" name="username" autocomplete="username" value="${esc(S.user?.email || "")}" hidden>
+        <input type="password" id="new-pass" autocomplete="new-password" placeholder="New password (at least 8 characters)">
+        <div class="row-btns"><button class="btn" type="button" data-act="pass-save">Update password</button></div>
+        <span id="pass-status" aria-live="polite"></span>
+      </div>
+      <hr class="sep">
+      <div class="row-btns"><button class="btn ghost danger" type="button" data-act="sign-out">Sign out on this device</button></div>
+    </div>`);
+  if (TTS) fillVoices();
+}
+function fillVoices() {
+  const sel = $("#voice-select"); if (!sel) return;
+  const vs = voices(); const cur = pickVoice();
+  sel.innerHTML = vs.length ? vs.map(v => `<option value="${esc(v.name)}" ${cur && v.name === cur.name ? "selected" : ""}>${esc(v.name)}</option>`).join("") : `<option value="">Default voice</option>`;
+}
+async function testKey() {
+  const st = $("#key-status"); const k = $("#set-key").value.trim();
+  if (!k) { st.innerHTML = `<span class="err">Paste a key first.</span>`; return; }
+  st.innerHTML = `<span class="muted">Checking…</span>`;
+  try {
+    const Anthropic = await anthropic();
+    const client = new Anthropic({ apiKey: k, dangerouslyAllowBrowser: true, maxRetries: 0 });
+    await client.models.retrieve(CLAUDE_MODEL); // free call: confirms the key works without using credits
+    st.innerHTML = `<span class="ok">✓ Key works.</span>`;
+  } catch (e) {
+    const A = AnthropicMod;
+    st.innerHTML = `<span class="err">${A && (e instanceof A.AuthenticationError || e instanceof A.PermissionDeniedError) ? "That key wasn't accepted." : A && e instanceof A.APIConnectionError ? "Couldn't reach Anthropic. Check your connection." : "Check failed: " + esc(e?.message || "unknown error")}</span>`;
+  }
+}
+function exportData() {
+  const blob = new Blob([JSON.stringify(S.items.map(({ id, ...rest }) => rest), null, 2)], { type: "application/json" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `shelf-backup-${today()}.json`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+async function importFile(file) {
+  const st = $("#import-status");
+  let list;
+  try { const j = JSON.parse(await file.text()); list = Array.isArray(j) ? j : (Array.isArray(j.items) ? j.items : null); } catch (e) { list = null; }
+  if (!list) { st.textContent = "That file isn't a Shelf export."; return; }
+  const seen = new Set(S.items.map(i => `${i.kind}|${(i.title || "").trim().toLowerCase()}`));
+  const rows = []; let dupes = 0, bad = 0;
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object" || !raw.title || !["book", "movie"].includes(raw.kind)) { bad++; continue; }
+    const key = `${raw.kind}|${String(raw.title).trim().toLowerCase()}`;
+    if (seen.has(key)) { dupes++; continue; }
+    seen.add(key);
+    const body = cleanBody(raw); body.createdAt = body.createdAt || new Date().toISOString(); body.updatedAt = body.updatedAt || body.createdAt;
+    rows.push({ data: body });
+  }
+  if (!rows.length) { st.textContent = `Nothing new to import${dupes ? ` (${dupes} already on your shelf)` : ""}.`; return; }
+  st.textContent = `Importing ${rows.length}…`;
+  let added = 0;
+  for (let k = 0; k < rows.length; k += 50) {
+    const { error } = await sb.from("items").insert(rows.slice(k, k + 50));
+    if (error) { st.textContent = `Stopped after ${added}: ${error.message}`; await loadItems(); return; }
+    added += Math.min(50, rows.length - k);
+  }
+  await loadItems();
+  st.textContent = `Imported ${added}.${dupes ? ` Skipped ${dupes} already on your shelf.` : ""}${bad ? ` Skipped ${bad} that weren't valid entries.` : ""}`;
+}
+
+/* ---------- copy ---------- */
+function copyText(text, fallbackEl) {
+  const done = () => toast("Copied. Paste it into a text.");
+  try { navigator.clipboard.writeText(text).then(done, () => selectEl(fallbackEl)); } catch (e) { selectEl(fallbackEl); }
+}
+function selectEl(el) { if (!el) { toast("Copy isn't available here. Select the text instead."); return; } const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast("Selected. Copy it with your keyboard."); }
+
+/* ---------- events ---------- */
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("button,[data-open]"); if (!t || !$("#app").contains(t) && !dlg.contains(t)) return;
+  if (t.dataset.mic) { micToggle(t.dataset.mic); return; }
+  if (t.dataset.open) { openDetail(t.dataset.open); return; }
+  if (t.dataset.new) { startSetup({ kind: t.dataset.new }); return; }
+  if (t.dataset.quick) { const [k, s] = t.dataset.quick.split(":"); openForm({ kind: k, status: s }); return; }
+  if (t.dataset.copy) { copyText(t.dataset.copy, t.closest(".pick")?.querySelector(".why")); return; }
+  if (t.dataset.rec) { S.filter.rec = t.dataset.rec; document.querySelectorAll("#rec-filter button").forEach(b => b.setAttribute("aria-pressed", b === t)); render(); return; }
+  if (t.dataset.star) { const n = +t.dataset.star; S.editing.stars = S.editing.stars === n ? 0 : n; document.querySelectorAll("#f-stars button").forEach(b => b.classList.toggle("on", +b.dataset.star <= S.editing.stars)); return; }
+  if (t.dataset.mood) { t.setAttribute("aria-pressed", t.getAttribute("aria-pressed") !== "true"); return; }
+  if (t.dataset.opt) {
+    const g = t.dataset.opt, v = t.dataset.val;
+    t.parentElement.querySelectorAll("[data-opt]").forEach(b => b.setAttribute("aria-pressed", b === t));
+    if (g === "ivkind") { S.iv.base.kind = v; $("#s-creator-l").textContent = (v === "movie" ? "Director" : "Author") + " (optional)"; return; }
+    S.editing[g] = v;
+    if (g === "status") { $(".finished-only").hidden = v === "want"; document.querySelector('[data-opt="status"][data-val="finished"]').textContent = S.editing.kind === "movie" ? "Watched" : "Read"; }
+    if (g === "kind") { $("#f-creator-l").textContent = v === "movie" ? "Director" : "Author"; document.querySelector('[data-opt="status"][data-val="finished"]').textContent = v === "movie" ? "Watched" : "Read"; }
+    return;
+  }
+  if (t.classList.contains("hint")) { $("#ask-input").value = t.textContent; ask(t.textContent); return; }
+  switch (t.dataset.act) {
+    case "close": closeDialog(); break;
+    case "save-form": submitForm(t); break;
+    case "begin-iv": beginInterview(); break;
+    case "iv-next": nextQuestion(false); break;
+    case "iv-skip": nextQuestion(true); break;
+    case "iv-done": finishInterview(); break;
+    case "speak-toggle": S.speak = !S.speak; LS.set("shelf.speak", S.speak ? "1" : "0"); if (!S.speak) stopSpeaking(); else if (S.iv) say(S.iv.current); refreshSpeakToggle(); break;
+    case "copy-blurb": copyText($("#blurb-text").textContent, $("#blurb-text")); break;
+    case "edit": { const i = S.items.find(x => x.id === t.dataset.id); if (i) openForm(i, { expand: true }); break; }
+    case "interview-existing": { const i = S.items.find(x => x.id === t.dataset.id); if (i) { startSetup({ ...i }); } break; }
+    case "delete":
+      if (t.dataset.armed) { t.disabled = true; if (await deleteItem(t.dataset.id)) { closeDialog(); toast("Removed from your shelf"); } else t.disabled = false; }
+      else { t.dataset.armed = "1"; t.textContent = "Tap again to delete for good"; setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = "Delete"; } }, 4000); }
+      break;
+    case "key-save": { const k = $("#set-key").value.trim(); LS.set("shelf.apiKey", k || null); $("#key-status").innerHTML = `<span class="ok">${k ? "✓ Saved on this device." : "Key removed."}</span>`; if (k && $("#banner").textContent.includes("API key")) banner(""); break; }
+    case "key-test": testKey(); break;
+    case "key-clear": LS.set("shelf.apiKey", null); openSettings(); toast("Key removed from this device"); break;
+    case "export": exportData(); break;
+    case "pass-save": {
+      const p = $("#new-pass").value, st = $("#pass-status");
+      if (p.length < 8) { st.innerHTML = `<span class="err">Use at least 8 characters.</span>`; break; }
+      t.disabled = true; st.innerHTML = `<span class="muted">Saving…</span>`;
+      const { error } = await sb.auth.updateUser({ password: p });
+      t.disabled = false;
+      st.innerHTML = error ? `<span class="err">${esc(/same/i.test(error.message) ? "That's already your password." : "Didn't change: " + error.message)}</span>` : `<span class="ok">✓ Password changed. Use the new one next time you sign in.</span>`;
+      if (!error) $("#new-pass").value = "";
+      break;
+    }
+    case "sign-out": closeDialog(); await sb.auth.signOut(); LS.set(cacheKey(), null); break;
+  }
+});
+document.addEventListener("change", (e) => {
+  if (e.target.id === "set-speak") { S.speak = e.target.checked; LS.set("shelf.speak", S.speak ? "1" : "0"); if (!S.speak) stopSpeaking(); }
+  if (e.target.id === "voice-select") { S.voice = e.target.value; LS.set("shelf.voice", S.voice); say("This is how questions will sound."); }
+  if (e.target.id === "set-mic") { D.ok = e.target.checked && !!SR; LS.set("shelf.micOff", e.target.checked ? null : "1"); showMics(); }
+  if (e.target.id === "import-file" && e.target.files[0]) { importFile(e.target.files[0]); e.target.value = ""; }
+});
+document.addEventListener("keydown", (e) => { const t = e.target; if ((e.key === "Enter" || e.key === " ") && t.matches && t.matches("[data-open][role=button]")) { e.preventDefault(); openDetail(t.dataset.open); } });
+document.addEventListener("submit", (e) => {
+  if (e.target.id === "ask-form") { e.preventDefault(); ask($("#ask-input").value); }
+  if (e.target.id === "setup-form") { e.preventDefault(); beginInterview(); }
+});
+document.addEventListener("input", (e) => { if (e.target.id === "iv-a" && S.iv) S.iv.draft = e.target.value; });
+$("#btn-finished").addEventListener("click", () => startSetup());
+$("#btn-quick").addEventListener("click", () => openForm({ kind: "book", status: "finished" }));
+$("#btn-settings").addEventListener("click", () => openSettings());
+$("#mood-filter").addEventListener("change", (e) => { S.filter.tag = e.target.value; render(); });
+let qT; $("#search").addEventListener("input", (e) => { clearTimeout(qT); qT = setTimeout(() => { S.filter.q = e.target.value.trim(); render(); }, 150); });
+
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
