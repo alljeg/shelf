@@ -239,3 +239,12 @@ mark{background:color-mix(in srgb,var(--brass) 28%,transparent);color:inherit;bo
 /* Mic status inside the interview */
 .mic-status{font-size:13.5px;min-height:1.4em;margin:0}
 .mic-status.warn{color:var(--no)}
+
+/* Two "ask" boxes: side by side on wide screens, stacked on phones */
+.desks{display:grid;grid-template-columns:1fr;gap:16px}
+@media (min-width:860px){.desks{grid-template-columns:1fr 1fr;align-items:start}}
+.desk-head{display:flex;flex-direction:column;gap:2px}
+.desk-head h2{font-size:22px}
+.desk[data-mode="next"]{border-top:3px solid var(--brass)}
+.desk[data-mode="rec"]{border-top:3px solid var(--accent)}
+@media (min-width:860px){.desks .picks{grid-template-columns:1fr}}

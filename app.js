@@ -700,34 +700,65 @@ Fill in each field. Write summary, standout, recFor, notFor and blurb in THEIR v
 /* ---------- ask my shelf ---------- */
 const ASK_SCHEMA = { type: "object", additionalProperties: false, required: ["intro", "picks"],
   properties: { intro: { type: "string" }, picks: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: { type: "string" }, why: { type: "string" } } } } } };
-async function ask(q) {
-  q = q.trim(); if (!q) return;
-  const box = $("#answer"); box.hidden = false;
-  if (!S.items.length) { box.innerHTML = `<p class="muted">Your shelves are empty. Log a few books or movies and Shelf can pull recommendations from your own notes.</p>`; return; }
-  if (!apiKey()) { box.innerHTML = `<p class="muted">Add your Anthropic API key in Settings (⚙︎) to ask your shelf. Until then, the filters and search below work.</p>`; return; }
-  stopDictation();
-  box.innerHTML = `<div class="thinking">Looking through your shelves…</div>`;
-  $("#ask-btn").disabled = true;
-  const lib = S.items.map(i => ({ id: i.id, kind: i.kind, shelf: i.status === "want" ? "want-to" : "finished", title: i.title, creator: i.creator, year: i.year, stars: i.stars, rec: i.rec, recFor: i.recFor, notFor: i.notFor, moods: i.moods, genres: i.genres, myTake: i.summary, standout: i.standout }));
-  const prompt = `You help someone answer recommendation requests using ONLY their own personal shelf of books and movies and their notes.
+// Two modes, same engine:
+//  "rec"  = someone asked me for a recommendation → pick only from what I've finished (read/watched).
+//  "next" = I'm choosing for myself → pick only from my want-to-read / want-to-watch lists,
+//           using what I've loved before as a guide to my taste.
+// Either way, books vs movies follows the request ("a movie for tonight" only looks at movies).
+function askPrompt(mode, q) {
+  const finished = S.items.filter(i => i.status !== "want"), want = S.items.filter(i => i.status === "want");
+  if (mode === "rec") {
+    const lib = finished.map(i => ({ id: i.id, kind: i.kind, title: i.title, creator: i.creator, year: i.year, stars: i.stars, rec: i.rec, recFor: i.recFor, notFor: i.notFor, moods: i.moods, genres: i.genres, myTake: i.summary, standout: i.standout }));
+    return `You help someone answer recommendation requests from other people, using ONLY the books and movies they have already read or watched, and their own notes on them.
 
 Request: "${q}"
 
-Their shelf (JSON):
+What they've read and watched (JSON):
 ${JSON.stringify(lib)}
 
-Pick up to 4 items from "finished" that best fit the request, favoring rec "yes", then "depends" when the request matches who it's for. Never pick rec "no" unless the request asks what to avoid. Respect kind (book vs movie) when the request names one. Only mention a "want-to" item in the intro if nothing finished fits. If nothing fits, return no picks and say so kindly in the intro.
+Pick up to 4 items that best fit the request, favoring rec "yes", then "depends" when the request matches who it's for. Never pick rec "no" unless the request asks what to avoid. If the request names books or movies, pick only that kind. If nothing fits, return no picks and say so kindly in the intro.
 "intro" is one short sentence. For each pick, "id" is the item's id and "why" is 1-2 sentences explaining the fit, drawing on their own notes (myTake, recFor, standout), written to them in second person ("You loved…").`;
+  }
+  const list = want.map(i => ({ id: i.id, kind: i.kind, title: i.title, creator: i.creator, year: i.year, genres: i.genres, myNote: i.summary }));
+  const taste = finished.filter(i => i.stars).map(i => ({ kind: i.kind, title: i.title, creator: i.creator, stars: i.stars, moods: i.moods, genres: i.genres }));
+  return `You help someone choose what to read or watch next for THEMSELVES, picking ONLY from their own want-to-read and want-to-watch lists.
+
+What they're in the mood for: "${q}"
+
+Their want-to list (JSON; myNote is why they saved it):
+${JSON.stringify(list)}
+
+How they rated things they've finished, as a guide to their taste (JSON):
+${JSON.stringify(taste)}
+
+Pick up to 4 items from the want-to list that best fit the request and their taste. If the request names books or movies (e.g. "a movie for tonight"), pick only that kind. Use what you know about each title (length, tone, pace) to match the request. If nothing on the list fits, return no picks and say so kindly in the intro.
+"intro" is one short sentence. For each pick, "id" is the item's id and "why" is 1-2 sentences on why it fits right now, connecting to things they rated highly when it helps, written to them in second person ("Since you loved…").`;
+}
+async function ask(mode, q) {
+  q = (q || "").trim(); if (!q) return;
+  const desk = document.querySelector(`.desk[data-mode="${mode}"]`); if (!desk) return;
+  const box = desk.querySelector(".answer"), btn = desk.querySelector(".ask-btn");
+  box.hidden = false;
+  const pool = S.items.filter(i => mode === "rec" ? i.status !== "want" : i.status === "want");
+  if (!pool.length) {
+    box.innerHTML = `<p class="muted">${mode === "rec" ? "Nothing on your Read or Watched shelves yet. Log a few and Shelf can pull recs from your own notes." : "Your Want to read and Want to watch lists are empty. Add a few and Shelf can help you pick."}</p>`;
+    return;
+  }
+  if (!apiKey()) { box.innerHTML = `<p class="muted">Add your Anthropic API key in Settings (⚙︎) to use this. Until then, the search and filters work.</p>`; return; }
+  stopDictation();
+  box.innerHTML = `<div class="thinking">${mode === "rec" ? "Looking through what you've read and watched…" : "Looking through your want-to lists…"}</div>`;
+  btn.disabled = true;
   try {
-    const r = await claudeJSON(prompt, ASK_SCHEMA, { effort: "medium" });
-    const picks = (r && Array.isArray(r.picks) ? r.picks : []).filter(p => p && S.items.some(i => i.id === p.id));
-    box.innerHTML = `${r && r.intro ? `<p>${esc(r.intro)}</p>` : ""}${picks.length ? `<div class="picks">${picks.map(p => pickHTML(S.items.find(i => i.id === p.id), p.why)).join("")}</div>` : (r && r.intro ? "" : `<p class="muted">Nothing on your shelf fits that yet.</p>`)}`;
+    const r = await claudeJSON(askPrompt(mode, q), ASK_SCHEMA, { effort: "medium" });
+    const picks = (r && Array.isArray(r.picks) ? r.picks : []).filter(p => p && pool.some(i => i.id === p.id));
+    box.innerHTML = `${r && r.intro ? `<p>${esc(r.intro)}</p>` : ""}${picks.length ? `<div class="picks">${picks.map(p => pickHTML(pool.find(i => i.id === p.id), p.why)).join("")}</div>` : (r && r.intro ? "" : `<p class="muted">Nothing fits that yet.</p>`)}`;
   } catch (e) {
     box.innerHTML = `<p class="muted">${esc(claudeErrMsg(e))}</p>`;
-  } finally { $("#ask-btn").disabled = false; }
+  } finally { btn.disabled = false; }
 }
 function pickHTML(i, why) {
-  return `<div class="pick"><div class="row"><span class="label">${i.kind === "movie" ? "Movie" : "Book"}</span>${i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : ""}${i.stars ? `<span class="stars">${starStr(i.stars)}</span>` : ""}</div>
+  const status = i.status === "want" ? `<span class="badge want">On my list</span>` : `${i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : ""}${i.stars ? `<span class="stars">${starStr(i.stars)}</span>` : ""}`;
+  return `<div class="pick"><div class="row"><span class="label">${i.kind === "movie" ? "Movie" : "Book"}</span>${status}</div>
     <span class="t" role="button" tabindex="0" data-open="${esc(i.id)}">${esc(i.title)}${i.creator ? ` <span class="muted" style="font-weight:400">· ${esc(i.creator)}</span>` : ""}</span>
     <span class="why">${esc(why || "")}</span>
     ${i.blurb ? `<div><button class="btn" type="button" data-copy="${esc(i.blurb)}">Copy rec</button></div>` : ""}</div>`;
@@ -855,7 +886,7 @@ document.addEventListener("click", async (e) => {
     if (g === "kind") { $("#f-creator-l").textContent = v === "movie" ? "Director" : "Author"; document.querySelector('[data-opt="status"][data-val="finished"]').textContent = v === "movie" ? "Watched" : "Read"; }
     return;
   }
-  if (t.classList.contains("hint")) { $("#ask-input").value = t.textContent; ask(t.textContent); return; }
+  if (t.classList.contains("hint")) { const d = t.closest(".desk"); if (d) { d.querySelector(".ask-form input").value = t.textContent; ask(d.dataset.mode, t.textContent); } return; }
   switch (t.dataset.act) {
     case "close": closeDialog(); break;
     case "save-form": submitForm(t); break;
@@ -902,7 +933,7 @@ document.addEventListener("change", (e) => {
 });
 document.addEventListener("keydown", (e) => { const t = e.target; if ((e.key === "Enter" || e.key === " ") && t.matches && t.matches("[data-open][role=button]")) { e.preventDefault(); openDetail(t.dataset.open); } });
 document.addEventListener("submit", (e) => {
-  if (e.target.id === "ask-form") { e.preventDefault(); ask($("#ask-input").value); }
+  if (e.target.classList?.contains("ask-form")) { e.preventDefault(); ask(e.target.dataset.mode, e.target.querySelector("input").value); }
   if (e.target.id === "setup-form") { e.preventDefault(); beginInterview(); }
 });
 document.addEventListener("input", (e) => { if (e.target.id === "iv-a" && S.iv) S.iv.draft = e.target.value; });

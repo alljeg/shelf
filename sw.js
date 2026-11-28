@@ -1,12 +1,12 @@
 // Shelf service worker: makes the app open fast and work offline (read-only) once installed.
 // Bump VERSION whenever you publish changes so phones pick up the new files.
-const VERSION = "shelf-v3";
+const VERSION = "shelf-v5";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "config.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 const CDN = ["esm.sh", "fonts.googleapis.com", "fonts.gstatic.com"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
@@ -19,8 +19,9 @@ self.addEventListener("fetch", (e) => {
   // Never cache your data or AI calls.
   if (url.hostname.endsWith("supabase.co") || url.hostname.endsWith("anthropic.com")) return;
   if (url.origin === location.origin) {
-    // App files: try the network first so updates arrive, fall back to the saved copy offline.
-    e.respondWith(fetch(req).then((res) => {
+    // App files: always check GitHub for a newer copy (no-cache), so updates show up on the next open;
+    // fall back to the saved copy offline.
+    e.respondWith(fetch(req, { cache: "no-cache" }).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
       return res;
     }).catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match("index.html"))));
