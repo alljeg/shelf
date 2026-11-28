@@ -167,48 +167,99 @@ function claudeErrMsg(e) {
 
 /* ---------- voice: speech recognition (dictation) ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const D = { rec: null, active: false, target: null, ok: !!SR && LS.get("shelf.micOff") !== "1" };
+// D.ok: the mic button is shown (browser supports it and you haven't turned it off in Settings).
+// D.wantOn: you tapped the mic and haven't tapped Stop. Browsers end a listening session on their own
+// (after a pause, or after about a minute on iPhone), so while wantOn is true we quietly start a new one.
+// An error never hides the mic for good: it shows what went wrong, and the next tap tries again.
+const D = { rec: null, active: false, wantOn: false, target: null, quiet: 0, ok: !!SR && LS.get("shelf.micOff") !== "1" };
+const MIC_MAX_QUIET = 3; // stop after this many back-to-back sessions with no words heard
 function showMics() {
   document.querySelectorAll("[data-mic]").forEach(b => b.hidden = !D.ok);
   document.querySelectorAll("[data-mic-note]").forEach(n => n.hidden = D.ok);
 }
 function setMicUI() {
   document.querySelectorAll("[data-mic]").forEach(b => {
-    const on = D.active && b.dataset.mic === D.target;
+    const on = (D.wantOn || D.active) && b.dataset.mic === D.target;
     b.classList.toggle("listening", on);
     if (b.dataset.label) b.querySelector("span").textContent = on ? "Stop" : b.dataset.label;
   });
 }
+function setMicStatus(msg, warn = false) {
+  const s = D.target && document.getElementById(D.target + "-mic-status");
+  if (s) { s.textContent = msg || ""; s.classList.toggle("warn", !!warn); }
+  else if (msg && warn) toast(msg);
+}
+const MIC_ERRORS = {
+  "not-allowed": "Shelf isn't allowed to use the microphone. Allow it for this site in your browser's settings, then tap the mic again. You can also type, or use the mic on your keyboard.",
+  "service-not-allowed": "Voice typing isn't available right now. On iPhone, check Settings → General → Keyboard → Enable Dictation is on. Tap the mic to try again, or use the mic on your keyboard.",
+  "audio-capture": "Couldn't get the microphone. Another app, a call, or the read-aloud voice may be using it. Tap the mic to try again.",
+  "network": "Voice typing needs an internet connection. Tap the mic to try again.",
+  "language-not-supported": "Voice typing doesn't support your device's language here. Use the mic on your keyboard instead.",
+};
+// Move any gray "still hearing" words into the answer, so stopping or moving on never loses them.
+function commitPartial(targetId) {
+  const el = targetId && document.getElementById(targetId), p = targetId && document.getElementById(targetId + "-partial");
+  const extra = p?.textContent.trim();
+  if (el && extra) { const v = el.value.replace(/\s+$/, ""); el.value = v ? v + " " + extra : extra; el.dispatchEvent(new Event("input", { bubbles: true })); }
+  if (p) p.textContent = "";
+}
 function micToggle(targetId) {
   if (!D.ok) return;
-  if (D.active && D.target === targetId) { D.rec.stop(); return; }
-  if (D.active) { try { D.rec.abort(); } catch (e) {} }
+  if ((D.wantOn || D.active) && D.target === targetId) { stopDictation(); setMicStatus(""); return; }
+  if (D.rec) { D.wantOn = false; commitPartial(D.target); try { D.rec.abort(); } catch (e) {} D.rec = null; D.active = false; }
   stopSpeaking();
-  const el = document.getElementById(targetId); if (!el) return;
+  D.target = targetId; D.wantOn = true; D.quiet = 0;
+  startListening();
+}
+function startListening() {
+  const targetId = D.target;
+  const el = document.getElementById(targetId);
+  if (!el) { D.wantOn = false; setMicUI(); return; }
   const partial = document.getElementById(targetId + "-partial");
   const base = el.value.replace(/\s+$/, "");
   const r = new SR();
   r.lang = navigator.language || "en-US"; r.continuous = true; r.interimResults = true;
-  D.rec = r; D.target = targetId; D.active = true; setMicUI();
+  let heard = false, failed = null;
+  D.rec = r; D.active = true; setMicUI();
+  setMicStatus("Listening… Tap Stop when you're done.");
   r.onresult = (e) => {
+    if (D.rec !== r) return;
     let fin = "", interim = "";
     for (let i = 0; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t; else interim += t; }
     fin = fin.trim();
+    if (fin || interim.trim()) { heard = true; D.quiet = 0; }
     el.value = base && fin ? base + " " + fin : (base || fin);
     if (partial) partial.textContent = interim;
     el.dispatchEvent(new Event("input", { bubbles: true }));
   };
   r.onerror = (e) => {
-    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-      D.ok = false; showMics();
-      toast("Voice input is off here. You can type, or use the mic on your keyboard.");
-    } else if (e.error === "no-speech") toast("Didn't catch anything. Tap the mic and try again.");
-    else if (e.error !== "aborted") toast("The microphone stopped. Tap it to try again.");
+    if (D.rec !== r) return;
+    if (e.error === "no-speech" || e.error === "aborted") return; // a pause; onend decides whether to keep going
+    failed = e.error;
+    D.wantOn = false;
+    setMicStatus(MIC_ERRORS[e.error] || `The microphone stopped (${e.error}). Tap it to try again.`, true);
   };
-  r.onend = () => { if (D.rec !== r) return; D.active = false; if (partial) partial.textContent = ""; setMicUI(); };
-  try { r.start(); } catch (e) { D.active = false; setMicUI(); toast("The microphone didn't start. Try again."); }
+  r.onend = () => {
+    if (D.rec !== r) return;
+    D.active = false; D.rec = null;
+    commitPartial(targetId);
+    const stillHere = el.isConnected && document.getElementById(targetId) === el;
+    if (D.wantOn && stillHere) {
+      if (!heard) D.quiet += 1;
+      if (D.quiet < MIC_MAX_QUIET) { setTimeout(() => { if (D.wantOn && !D.rec && D.target === targetId) startListening(); }, 200); return; }
+      setMicStatus("Stopped listening after a long pause. Tap the mic to keep going.");
+    } else if (!failed && stillHere) setMicStatus("");
+    D.wantOn = false; setMicUI();
+  };
+  try { r.start(); }
+  catch (e) { D.rec = null; D.active = false; D.wantOn = false; setMicUI(); setMicStatus("The microphone didn't start. Tap it to try again.", true); }
 }
-function stopDictation() { if (D.active && D.rec) { try { D.rec.stop(); } catch (e) {} } }
+function stopDictation() {
+  D.wantOn = false;
+  commitPartial(D.target);
+  if (D.rec) { try { D.rec.stop(); } catch (e) {} }
+  setMicUI();
+}
 
 /* ---------- voice: reading questions aloud ---------- */
 const TTS = "speechSynthesis" in window ? window.speechSynthesis : null;
@@ -230,8 +281,89 @@ function matches(it) {
   const f = S.filter;
   if (f.rec !== "all" && it.rec !== f.rec) return false;
   if (f.tag && ![...(it.moods || []), ...(it.genres || [])].map(x => x.toLowerCase()).includes(f.tag)) return false;
-  if (f.q) { const hay = [it.title, it.creator, it.summary, it.standout, it.recFor, it.notFor, ...(it.moods||[]), ...(it.genres||[])].join(" ").toLowerCase(); if (!hay.includes(f.q.toLowerCase())) return false; }
+  if (f.q) { const hay = [it.title, it.creator, it.summary, it.standout, it.recFor, it.notFor, ...(it.moods||[]), ...(it.genres||[]), ...(it.interview||[]).map(x => x.a)].join(" ").toLowerCase(); if (!hay.includes(f.q.toLowerCase())) return false; }
   return true;
+}
+
+/* ---------- "Did I read…?" quick lookup ---------- */
+// Forgiving match: ignores case, accents, punctuation and "the/a/an", matches the start of words in any
+// order, allows one typo per longer word, and falls back to your notes. Best matches first.
+const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+  .replace(/&/g, " and ").replace(/['’`]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const STOP = new Set(["the", "a", "an", "of", "and"]);
+function oneTypo(a, b) { // true if a and b differ by at most one edit
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++edits > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+const wordHit = (words, t) => words.some(w => w.startsWith(t));
+const wordNear = (words, t) => t.length >= 4 && words.some(w => oneTypo(w, t) || (w.length > t.length && oneTypo(w.slice(0, t.length), t)));
+function findMatches(q) {
+  const qn = norm(q); if (!qn) return [];
+  let toks = qn.split(" ").filter(t => !STOP.has(t)); if (!toks.length) toks = qn.split(" ");
+  const out = [];
+  for (const it of S.items) {
+    const tn = norm(it.title), tw = tn.split(" "), cw = norm(it.creator).split(" "), both = tw.concat(cw);
+    let score = 0, why = "";
+    if (tn === qn) score = 1000;
+    else if (tn.startsWith(qn) || tn.replace(/^(the|a|an) /, "").startsWith(qn)) score = 900;
+    else if (toks.every(t => wordHit(tw, t))) score = 800;
+    else if (toks.every(t => wordHit(both, t))) score = 700;
+    else if (toks.every(t => wordHit(both, t) || wordNear(both, t))) { score = 500; why = "close match"; }
+    else if (qn.length >= 4) {
+      const notes = norm([it.summary, it.standout, it.recFor, it.notFor, ...(it.interview || []).map(x => x.a)].join(" "));
+      if (` ${notes} `.includes(` ${qn}`)) { score = 100; why = "mentioned in your notes"; }
+    }
+    if (score) out.push({ it, score: score + (it.status === "want" ? 0 : 50), why });
+  }
+  // Typo matches only help when nothing matched properly; otherwise they're noise ("maid" ≈ "raid").
+  const exact = out.some(m => m.score >= 700);
+  return out.filter(m => !exact || m.why !== "close match")
+    .sort((a, b) => b.score - a.score || (a.it.title || "").length - (b.it.title || "").length).slice(0, 8);
+}
+function whenText(i) {
+  if (i.status === "want") return i.kind === "movie" ? "On my want-to-watch list" : "On my want-to-read list";
+  const verb = i.kind === "movie" ? "Watched" : "Read";
+  if (i.finishedOn) return `${verb} ${fmtDate(i.finishedOn)}`;
+  if (i.readYear) return `${verb} in ${i.readYear}`;
+  return verb;
+}
+const F = { sel: -1, hits: [] };
+function updateFinder() {
+  const input = $("#find-input"), list = $("#find-results"); if (!input) return;
+  const q = input.value.trim();
+  if (!q) { list.hidden = true; list.innerHTML = ""; input.setAttribute("aria-expanded", "false"); F.hits = []; F.sel = -1; return; }
+  F.hits = findMatches(q); F.sel = F.hits.length ? 0 : -1;
+  if (!F.hits.length) {
+    list.innerHTML = `<li class="find-empty"><p>No “${esc(q)}” on your shelf${S.loaded ? "" : " yet (still loading)"}.</p>
+      <div class="row-btns"><button class="btn" type="button" data-act="find-add" data-status="want" data-title="${esc(q)}">Add to Want to read</button>
+      <button class="btn" type="button" data-act="find-add" data-status="finished" data-title="${esc(q)}">I've read it, add it</button></div></li>`;
+  } else {
+    list.innerHTML = F.hits.map(({ it, why }, k) => {
+      const [bg] = it.kind === "movie" ? POSTER[hash(it.title || it.id) % POSTER.length] : CLOTH[hash(it.title || it.id) % CLOTH.length];
+      const sub = [it.creator, it.kind === "movie" ? "Movie" : "Book", whenText(it), why].filter(Boolean).join(" · ");
+      const side = it.status === "want" ? `<span class="badge want">On my list</span>`
+        : `${it.rec ? `<span class="badge ${esc(it.rec)}">${REC_ICON[it.rec]} ${REC[it.rec]}</span>` : ""}${it.stars ? `<span class="stars" aria-label="${it.stars} stars">${starStr(it.stars)}</span>` : ""}`;
+      return `<li role="presentation"><button class="find-hit" type="button" role="option" id="find-opt-${k}" aria-selected="${k === F.sel}" data-open="${esc(it.id)}">
+        <span class="find-swatch" style="background:${bg}"></span>
+        <span class="find-main"><span class="find-title">${esc(it.title)}</span><span class="find-sub">${esc(sub)}</span></span>
+        <span class="find-side">${side}</span></button></li>`;
+    }).join("");
+  }
+  list.hidden = false; input.setAttribute("aria-expanded", "true");
+  if (F.sel >= 0) input.setAttribute("aria-activedescendant", "find-opt-" + F.sel); else input.removeAttribute("aria-activedescendant");
+}
+function moveFinder(d) {
+  if (!F.hits.length) return;
+  F.sel = (F.sel + d + F.hits.length) % F.hits.length;
+  document.querySelectorAll(".find-hit").forEach((b, k) => b.setAttribute("aria-selected", k === F.sel));
+  $("#find-input").setAttribute("aria-activedescendant", "find-opt-" + F.sel);
+  document.getElementById("find-opt-" + F.sel)?.scrollIntoView({ block: "nearest" });
 }
 const byFinished = (a, b) => (b.finishedOn || b.createdAt || "").localeCompare(a.finishedOn || a.createdAt || "");
 const byCreated = (a, b) => (b.createdAt || "").localeCompare(a.createdAt || "");
@@ -256,6 +388,7 @@ function render() {
   shelf("#books-want", books.filter(i => i.status === "want"), "book", "want", filtering);
   shelf("#movies-finished", movies.filter(i => i.status !== "want"), "movie", "finished", filtering);
   shelf("#movies-want", movies.filter(i => i.status === "want"), "movie", "want", filtering);
+  if ($("#find-input")?.value.trim()) updateFinder();
 }
 function shelf(sel, list, kind, status, filtering) {
   const el = $(sel);
@@ -305,6 +438,7 @@ function openDetail(id) {
   const finishedWord = i.kind === "book" ? "Read" : "Watched";
   const tags = [...(i.moods || []), ...(i.genres || [])];
   const qa = (i.interview || []).filter(x => x.a);
+  const origNotes = qa.length === 1 && /^My original notes/.test(qa[0].q || ""); // notes imported from OneNote: show them open
   openDialog(`
     <div class="dlg-head"><div class="brand" style="gap:6px"><span class="label">${kindWord}${i.status === "want" ? (i.kind === "book" ? " · Want to read" : " · Want to watch") : ""}</span>
       <h2>${esc(i.title)}</h2><span class="muted">${esc([i.creator, i.year].filter(Boolean).join(" · "))}</span></div>${closeBtn}</div>
@@ -312,14 +446,15 @@ function openDetail(id) {
       <div class="meta-row">
         ${i.status === "want" ? `<span class="badge want">On my list</span>` : i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : ""}
         ${i.stars ? `<span class="stars" aria-label="${i.stars} out of 5 stars">${starStr(i.stars)}</span>` : ""}
-        ${i.finishedOn && i.status !== "want" ? `<span class="muted" style="font-size:13px">${finishedWord} ${esc(fmtDate(i.finishedOn))}</span>` : ""}
+        ${i.status !== "want" && (i.finishedOn || i.readYear) ? `<span class="muted" style="font-size:13px">${esc(whenText(i))}</span>` : ""}
       </div>
       ${tags.length ? `<div class="meta-row">${tags.map(t => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : ""}
       ${i.standout ? `<p class="quote">“${esc(i.standout)}”</p>` : ""}
       ${i.summary ? `<div class="field"><span class="label">My take</span><p class="prose">${esc(i.summary)}</p></div>` : ""}
       ${i.recFor || i.notFor ? `<div class="grid2">${i.recFor ? `<div class="field"><span class="label">Who it's for</span><p class="prose">${esc(i.recFor)}</p></div>` : ""}${i.notFor ? `<div class="field"><span class="label">Skip it if</span><p class="prose">${esc(i.notFor)}</p></div>` : ""}</div>` : ""}
       ${i.blurb ? `<div class="blurb"><span class="label">Rec to send a friend</span><p id="blurb-text">${esc(i.blurb)}</p><div><button class="btn" type="button" data-act="copy-blurb">Copy</button></div></div>` : ""}
-      ${qa.length ? `<details class="more"><summary>Interview (${qa.length} answers)</summary><div class="qa">${qa.map(x => `<div><b>${esc(x.q)}</b><p>${esc(x.a)}</p></div>`).join("")}</div></details>` : ""}
+      ${origNotes ? `<div class="orig-notes"><span class="label">${esc(qa[0].q)}</span><p>${esc(qa[0].a)}</p></div>` : ""}
+      ${qa.length && !origNotes ? `<details class="more"><summary>Interview (${qa.length} answer${qa.length === 1 ? "" : "s"})</summary><div class="qa">${qa.map(x => `<div><b>${esc(x.q)}</b><p>${esc(x.a)}</p></div>`).join("")}</div></details>` : ""}
       ${!i.summary && !qa.length && i.status !== "want" ? `<p class="muted" style="margin:0">Quick-added. Do the interview to capture your thoughts while you still remember them.</p>` : ""}
     </div>
     <div class="dlg-foot">
@@ -459,7 +594,8 @@ function renderQuestion(thinking = false) {
         <button class="btn mic primary" type="button" data-mic="iv-a" data-label="Answer out loud" hidden>🎙 <span>Answer out loud</span></button>
         <span class="muted" data-mic-note style="font-size:13px">Voice answers aren't available in this browser. Type, or tap the mic on your keyboard to dictate.</span>
         <button class="btn ghost" type="button" id="speak-toggle" data-act="speak-toggle" hidden></button>
-      </div>`}
+      </div>
+      <p class="mic-status" id="iv-a-mic-status" aria-live="polite"></p>`}
     </div>
     ${thinking ? "" : `<div class="dlg-foot">
       <button class="btn ghost" type="button" data-act="iv-done">${iv.qa.filter(x => x.a).length ? "Wrap up now" : "Cancel"}</button>
@@ -564,34 +700,65 @@ Fill in each field. Write summary, standout, recFor, notFor and blurb in THEIR v
 /* ---------- ask my shelf ---------- */
 const ASK_SCHEMA = { type: "object", additionalProperties: false, required: ["intro", "picks"],
   properties: { intro: { type: "string" }, picks: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: { type: "string" }, why: { type: "string" } } } } } };
-async function ask(q) {
-  q = q.trim(); if (!q) return;
-  const box = $("#answer"); box.hidden = false;
-  if (!S.items.length) { box.innerHTML = `<p class="muted">Your shelves are empty. Log a few books or movies and Shelf can pull recommendations from your own notes.</p>`; return; }
-  if (!apiKey()) { box.innerHTML = `<p class="muted">Add your Anthropic API key in Settings (⚙︎) to ask your shelf. Until then, the filters and search below work.</p>`; return; }
-  stopDictation();
-  box.innerHTML = `<div class="thinking">Looking through your shelves…</div>`;
-  $("#ask-btn").disabled = true;
-  const lib = S.items.map(i => ({ id: i.id, kind: i.kind, shelf: i.status === "want" ? "want-to" : "finished", title: i.title, creator: i.creator, year: i.year, stars: i.stars, rec: i.rec, recFor: i.recFor, notFor: i.notFor, moods: i.moods, genres: i.genres, myTake: i.summary, standout: i.standout }));
-  const prompt = `You help someone answer recommendation requests using ONLY their own personal shelf of books and movies and their notes.
+// Two modes, same engine:
+//  "rec"  = someone asked me for a recommendation → pick only from what I've finished (read/watched).
+//  "next" = I'm choosing for myself → pick only from my want-to-read / want-to-watch lists,
+//           using what I've loved before as a guide to my taste.
+// Either way, books vs movies follows the request ("a movie for tonight" only looks at movies).
+function askPrompt(mode, q) {
+  const finished = S.items.filter(i => i.status !== "want"), want = S.items.filter(i => i.status === "want");
+  if (mode === "rec") {
+    const lib = finished.map(i => ({ id: i.id, kind: i.kind, title: i.title, creator: i.creator, year: i.year, stars: i.stars, rec: i.rec, recFor: i.recFor, notFor: i.notFor, moods: i.moods, genres: i.genres, myTake: i.summary, standout: i.standout }));
+    return `You help someone answer recommendation requests from other people, using ONLY the books and movies they have already read or watched, and their own notes on them.
 
 Request: "${q}"
 
-Their shelf (JSON):
+What they've read and watched (JSON):
 ${JSON.stringify(lib)}
 
-Pick up to 4 items from "finished" that best fit the request, favoring rec "yes", then "depends" when the request matches who it's for. Never pick rec "no" unless the request asks what to avoid. Respect kind (book vs movie) when the request names one. Only mention a "want-to" item in the intro if nothing finished fits. If nothing fits, return no picks and say so kindly in the intro.
+Pick up to 4 items that best fit the request, favoring rec "yes", then "depends" when the request matches who it's for. Never pick rec "no" unless the request asks what to avoid. If the request names books or movies, pick only that kind. If nothing fits, return no picks and say so kindly in the intro.
 "intro" is one short sentence. For each pick, "id" is the item's id and "why" is 1-2 sentences explaining the fit, drawing on their own notes (myTake, recFor, standout), written to them in second person ("You loved…").`;
+  }
+  const list = want.map(i => ({ id: i.id, kind: i.kind, title: i.title, creator: i.creator, year: i.year, genres: i.genres, myNote: i.summary }));
+  const taste = finished.filter(i => i.stars).map(i => ({ kind: i.kind, title: i.title, creator: i.creator, stars: i.stars, moods: i.moods, genres: i.genres }));
+  return `You help someone choose what to read or watch next for THEMSELVES, picking ONLY from their own want-to-read and want-to-watch lists.
+
+What they're in the mood for: "${q}"
+
+Their want-to list (JSON; myNote is why they saved it):
+${JSON.stringify(list)}
+
+How they rated things they've finished, as a guide to their taste (JSON):
+${JSON.stringify(taste)}
+
+Pick up to 4 items from the want-to list that best fit the request and their taste. If the request names books or movies (e.g. "a movie for tonight"), pick only that kind. Use what you know about each title (length, tone, pace) to match the request. If nothing on the list fits, return no picks and say so kindly in the intro.
+"intro" is one short sentence. For each pick, "id" is the item's id and "why" is 1-2 sentences on why it fits right now, connecting to things they rated highly when it helps, written to them in second person ("Since you loved…").`;
+}
+async function ask(mode, q) {
+  q = (q || "").trim(); if (!q) return;
+  const desk = document.querySelector(`.desk[data-mode="${mode}"]`); if (!desk) return;
+  const box = desk.querySelector(".answer"), btn = desk.querySelector(".ask-btn");
+  box.hidden = false;
+  const pool = S.items.filter(i => mode === "rec" ? i.status !== "want" : i.status === "want");
+  if (!pool.length) {
+    box.innerHTML = `<p class="muted">${mode === "rec" ? "Nothing on your Read or Watched shelves yet. Log a few and Shelf can pull recs from your own notes." : "Your Want to read and Want to watch lists are empty. Add a few and Shelf can help you pick."}</p>`;
+    return;
+  }
+  if (!apiKey()) { box.innerHTML = `<p class="muted">Add your Anthropic API key in Settings (⚙︎) to use this. Until then, the search and filters work.</p>`; return; }
+  stopDictation();
+  box.innerHTML = `<div class="thinking">${mode === "rec" ? "Looking through what you've read and watched…" : "Looking through your want-to lists…"}</div>`;
+  btn.disabled = true;
   try {
-    const r = await claudeJSON(prompt, ASK_SCHEMA, { effort: "medium" });
-    const picks = (r && Array.isArray(r.picks) ? r.picks : []).filter(p => p && S.items.some(i => i.id === p.id));
-    box.innerHTML = `${r && r.intro ? `<p>${esc(r.intro)}</p>` : ""}${picks.length ? `<div class="picks">${picks.map(p => pickHTML(S.items.find(i => i.id === p.id), p.why)).join("")}</div>` : (r && r.intro ? "" : `<p class="muted">Nothing on your shelf fits that yet.</p>`)}`;
+    const r = await claudeJSON(askPrompt(mode, q), ASK_SCHEMA, { effort: "medium" });
+    const picks = (r && Array.isArray(r.picks) ? r.picks : []).filter(p => p && pool.some(i => i.id === p.id));
+    box.innerHTML = `${r && r.intro ? `<p>${esc(r.intro)}</p>` : ""}${picks.length ? `<div class="picks">${picks.map(p => pickHTML(pool.find(i => i.id === p.id), p.why)).join("")}</div>` : (r && r.intro ? "" : `<p class="muted">Nothing fits that yet.</p>`)}`;
   } catch (e) {
     box.innerHTML = `<p class="muted">${esc(claudeErrMsg(e))}</p>`;
-  } finally { $("#ask-btn").disabled = false; }
+  } finally { btn.disabled = false; }
 }
 function pickHTML(i, why) {
-  return `<div class="pick"><div class="row"><span class="label">${i.kind === "movie" ? "Movie" : "Book"}</span>${i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : ""}${i.stars ? `<span class="stars">${starStr(i.stars)}</span>` : ""}</div>
+  const status = i.status === "want" ? `<span class="badge want">On my list</span>` : `${i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : ""}${i.stars ? `<span class="stars">${starStr(i.stars)}</span>` : ""}`;
+  return `<div class="pick"><div class="row"><span class="label">${i.kind === "movie" ? "Movie" : "Book"}</span>${status}</div>
     <span class="t" role="button" tabindex="0" data-open="${esc(i.id)}">${esc(i.title)}${i.creator ? ` <span class="muted" style="font-weight:400">· ${esc(i.creator)}</span>` : ""}</span>
     <span class="why">${esc(why || "")}</span>
     ${i.blurb ? `<div><button class="btn" type="button" data-copy="${esc(i.blurb)}">Copy rec</button></div>` : ""}</div>`;
@@ -719,7 +886,7 @@ document.addEventListener("click", async (e) => {
     if (g === "kind") { $("#f-creator-l").textContent = v === "movie" ? "Director" : "Author"; document.querySelector('[data-opt="status"][data-val="finished"]').textContent = v === "movie" ? "Watched" : "Read"; }
     return;
   }
-  if (t.classList.contains("hint")) { $("#ask-input").value = t.textContent; ask(t.textContent); return; }
+  if (t.classList.contains("hint")) { const d = t.closest(".desk"); if (d) { d.querySelector(".ask-form input").value = t.textContent; ask(d.dataset.mode, t.textContent); } return; }
   switch (t.dataset.act) {
     case "close": closeDialog(); break;
     case "save-form": submitForm(t); break;
@@ -736,6 +903,12 @@ document.addEventListener("click", async (e) => {
       else { t.dataset.armed = "1"; t.textContent = "Tap again to delete for good"; setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = "Delete"; } }, 4000); }
       break;
     case "key-save": { const k = $("#set-key").value.trim(); LS.set("shelf.apiKey", k || null); $("#key-status").innerHTML = `<span class="ok">${k ? "✓ Saved on this device." : "Key removed."}</span>`; if (k && $("#banner").textContent.includes("API key")) banner(""); break; }
+    case "find-add": {
+      const status = t.dataset.status, title = t.dataset.title || "";
+      if (status === "want") openForm({ kind: "book", status: "want", title });
+      else startSetup({ kind: "book", title });
+      break;
+    }
     case "key-test": testKey(); break;
     case "key-clear": LS.set("shelf.apiKey", null); openSettings(); toast("Key removed from this device"); break;
     case "export": exportData(); break;
@@ -760,7 +933,7 @@ document.addEventListener("change", (e) => {
 });
 document.addEventListener("keydown", (e) => { const t = e.target; if ((e.key === "Enter" || e.key === " ") && t.matches && t.matches("[data-open][role=button]")) { e.preventDefault(); openDetail(t.dataset.open); } });
 document.addEventListener("submit", (e) => {
-  if (e.target.id === "ask-form") { e.preventDefault(); ask($("#ask-input").value); }
+  if (e.target.classList?.contains("ask-form")) { e.preventDefault(); ask(e.target.dataset.mode, e.target.querySelector("input").value); }
   if (e.target.id === "setup-form") { e.preventDefault(); beginInterview(); }
 });
 document.addEventListener("input", (e) => { if (e.target.id === "iv-a" && S.iv) S.iv.draft = e.target.value; });
@@ -768,6 +941,17 @@ $("#btn-finished").addEventListener("click", () => startSetup());
 $("#btn-quick").addEventListener("click", () => openForm({ kind: "book", status: "finished" }));
 $("#btn-settings").addEventListener("click", () => openSettings());
 $("#mood-filter").addEventListener("change", (e) => { S.filter.tag = e.target.value; render(); });
+// "Did I read…?" box: results as you type; arrows + Enter to open; Esc clears; "/" jumps to it.
+let fT; $("#find-input").addEventListener("input", () => { clearTimeout(fT); fT = setTimeout(updateFinder, 60); });
+$("#find-input").addEventListener("focus", () => { if ($("#find-input").value.trim()) updateFinder(); });
+$("#find-input").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { e.preventDefault(); moveFinder(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); moveFinder(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); clearTimeout(fT); updateFinder(); const h = F.hits[F.sel >= 0 ? F.sel : 0]; if (h) { e.target.blur(); openDetail(h.it.id); } }
+  else if (e.key === "Escape") { e.target.value = ""; updateFinder(); }
+});
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".finder") && !dlg.contains(e.target)) { const l = $("#find-results"); if (l) { l.hidden = true; $("#find-input").setAttribute("aria-expanded", "false"); } } });
+document.addEventListener("keydown", (e) => { if (e.key === "/" && !dlg.open && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "")) { e.preventDefault(); $("#find-input").focus(); } });
 let qT; $("#search").addEventListener("input", (e) => { clearTimeout(qT); qT = setTimeout(() => { S.filter.q = e.target.value.trim(); render(); }, 150); });
 
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

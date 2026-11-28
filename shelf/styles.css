@@ -213,3 +213,38 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:0;width:100%}
 /* iOS: avoid zoom-on-focus by keeping inputs at 16px on small screens */
 @media (max-width:560px){input,textarea,select{font-size:16px!important}}
 @media (max-width:560px){.top-actions .btn.icon-btn{flex:none;width:40px;height:40px}}
+
+/* "Did I read…?" lookup */
+.finder{position:relative;display:flex;flex-direction:column;gap:8px}
+.find-h{font-family:var(--f-display);font-size:22px}
+.find-row{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0 14px;box-shadow:var(--shadow)}
+.find-row:focus-within{border-color:var(--brass)}
+.find-icon{font-size:20px;color:var(--muted);line-height:1}
+.find-row input{flex:1;min-width:0;border:0;background:transparent;padding:13px 0;font-size:17px;outline:none}
+.find-results{list-style:none;margin:0;padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:2px;max-height:min(60vh,520px);overflow-y:auto}
+.find-results li{margin:0}
+.find-hit{width:100%;display:flex;align-items:center;gap:12px;text-align:left;border:0;background:transparent;border-radius:8px;padding:9px 10px;cursor:pointer}
+.find-hit:hover,.find-hit[aria-selected="true"]{background:var(--bg)}
+.find-swatch{flex:none;width:10px;height:34px;border-radius:2px}
+.find-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.find-title{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.find-sub{font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.find-side{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:3px}
+.find-side .stars{font-size:12px}
+.find-empty{padding:10px;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.find-empty p{margin:0}
+mark{background:color-mix(in srgb,var(--brass) 28%,transparent);color:inherit;border-radius:2px;padding:0 1px}
+.orig-notes{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px}
+.orig-notes p{margin:0;white-space:pre-wrap}
+/* Mic status inside the interview */
+.mic-status{font-size:13.5px;min-height:1.4em;margin:0}
+.mic-status.warn{color:var(--no)}
+
+/* Two "ask" boxes: side by side on wide screens, stacked on phones */
+.desks{display:grid;grid-template-columns:1fr;gap:16px}
+@media (min-width:860px){.desks{grid-template-columns:1fr 1fr;align-items:start}}
+.desk-head{display:flex;flex-direction:column;gap:2px}
+.desk-head h2{font-size:22px}
+.desk[data-mode="next"]{border-top:3px solid var(--brass)}
+.desk[data-mode="rec"]{border-top:3px solid var(--accent)}
+@media (min-width:860px){.desks .picks{grid-template-columns:1fr}}

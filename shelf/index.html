@@ -52,24 +52,57 @@
 
   <div id="banner" class="banner" hidden></div>
 
-  <section class="desk" aria-labelledby="ask-h">
-    <div class="case-head" style="align-items:center">
-      <h2 id="ask-h">Ask my shelf</h2>
-      <span class="label">For when someone wants a rec</span>
+  <section class="finder" aria-labelledby="find-h">
+    <label for="find-input" class="find-h" id="find-h">Did I read…?</label>
+    <div class="find-row">
+      <span class="find-icon" aria-hidden="true">⌕</span>
+      <input id="find-input" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"
+        placeholder="Type a title or author" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="find-results">
     </div>
-    <form class="ask-row" id="ask-form">
-      <label for="ask-input" class="sr">What are you looking for?</label>
-      <input id="ask-input" type="text" autocomplete="off" placeholder="e.g. a funny movie for my dad">
-      <button class="btn icon-btn mic" type="button" data-mic="ask-input" aria-label="Speak your question" hidden>🎙</button>
-      <button class="btn primary" type="submit" id="ask-btn">Ask</button>
-    </form>
-    <div class="ask-hints" id="ask-hints">
-      <button class="hint" type="button">A cozy book for a long weekend</button>
-      <button class="hint" type="button">Something mind-bending to watch tonight</button>
-      <button class="hint" type="button">A book club pick that sparks debate</button>
-    </div>
-    <div class="answer" id="answer" hidden></div>
+    <ul id="find-results" class="find-results" role="listbox" aria-label="Matches on your shelf" hidden></ul>
   </section>
+
+  <div class="desks">
+    <!-- Recommend to someone: picks only from what I've read or watched -->
+    <section class="desk" data-mode="rec" aria-labelledby="ask-h">
+      <div class="desk-head">
+        <h2 id="ask-h">Recommend to someone</h2>
+        <span class="label">From what I've read &amp; watched</span>
+      </div>
+      <form class="ask-row ask-form" data-mode="rec">
+        <label for="ask-input" class="sr">Who's it for and what do they like?</label>
+        <input id="ask-input" type="text" autocomplete="off" placeholder="e.g. a funny movie for my mom">
+        <button class="btn icon-btn mic" type="button" data-mic="ask-input" aria-label="Speak your question" hidden>🎙</button>
+        <button class="btn primary ask-btn" type="submit">Ask</button>
+      </form>
+      <div class="ask-hints">
+        <button class="hint" type="button">A cozy book for a long weekend</button>
+        <button class="hint" type="button">A twisty thriller for a beach trip</button>
+        <button class="hint" type="button">A book club pick that sparks debate</button>
+      </div>
+      <div class="answer" hidden></div>
+    </section>
+
+    <!-- What's next for me: picks only from my want-to-read and want-to-watch lists -->
+    <section class="desk" data-mode="next" aria-labelledby="ask-next-h">
+      <div class="desk-head">
+        <h2 id="ask-next-h">What's next for me?</h2>
+        <span class="label">From my want-to lists</span>
+      </div>
+      <form class="ask-row ask-form" data-mode="next">
+        <label for="ask-next-input" class="sr">What are you in the mood for?</label>
+        <input id="ask-next-input" type="text" autocomplete="off" placeholder="e.g. something gripping for a flight">
+        <button class="btn icon-btn mic" type="button" data-mic="ask-next-input" aria-label="Speak your question" hidden>🎙</button>
+        <button class="btn primary ask-btn" type="submit">Ask</button>
+      </form>
+      <div class="ask-hints">
+        <button class="hint" type="button">A movie for tonight</button>
+        <button class="hint" type="button">Something literary but not too heavy</button>
+        <button class="hint" type="button">A short book I can finish this weekend</button>
+      </div>
+      <div class="answer" hidden></div>
+    </section>
+  </div>
 
   <div class="filters" role="group" aria-label="Filter shelves">
     <div class="seg" id="rec-filter">
