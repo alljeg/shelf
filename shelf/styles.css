@@ -1,40 +1,41 @@
-/* Shelf — same look as the claude.ai version. */
+/* Shelf — "sunset waves" look: plum-to-peach waves across the top, warm cream page, berry accents. */
 :root{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);-webkit-text-size-adjust:100%}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}
 /* Layout: a library wall. Header + "Ask my shelf" desk on top, then a bookcase (spines on planks) and a poster rail (movies), each with Finished and Want-to shelves. */
 :root{
-  --bg:#e4e9df; --wall-line:#d6ddd0; --panel:#f7f8f3; --ink:#1d2721; --muted:#5a675f; --line:#cfd6c9;
-  --accent:#2e5a44; --accent-ink:#f4f1e6; --brass:#9a7426;
-  --cubby:#3a2a1d; --cubby-2:#2c1f15; --wood:#9b6a3f; --wood-hi:#b98656; --wood-lo:#6e4627;
+  --bg:#fff6ee; --wall-line:transparent; --panel:#ffffff; --ink:#2a1a2e; --muted:#7d6573; --line:#f0dcd6;
+  --accent:#a8366f; --accent-ink:#ffffff; --brass:#e08a2e;
+  --cubby:#3a2a1d; --cubby-2:#2c1f15; --wood:#ffb38a; --wood-hi:#ffc6a6; --wood-lo:#f29a6e;
   --rail:#2b3530;
-  --yes:#2f7a4d; --yes-bg:#dcefe2; --dep:#9a6a10; --dep-bg:#f6e9c8; --no:#a23f36; --no-bg:#f5dcd8;
-  --shadow:0 1px 2px rgba(20,30,25,.08),0 8px 24px rgba(20,30,25,.08);
-  --f-display:"Gloock",Georgia,"Times New Roman",serif;
+  --yes:#2f7a4d; --yes-bg:#dcefe2; --dep:#9a6a10; --dep-bg:#fbe9c8; --no:#b0384a; --no-bg:#fadbe0;
+  --shadow:0 1px 2px rgba(90,30,60,.06),0 8px 24px rgba(90,30,60,.08);
+  --sky-h:230px;
+  --f-display:"Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-cover:"Gloock",Georgia,"Times New Roman",serif;
   --f-body:"Figtree",system-ui,-apple-system,"Segoe UI",sans-serif;
   --f-spine:"Oswald","Arial Narrow",Impact,sans-serif;
   --f-poster:"Bebas Neue","Oswald","Arial Narrow",Impact,sans-serif;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#121b16; --wall-line:#18231d; --panel:#1a2620; --ink:#ebe5d4; --muted:#a2ad9f; --line:#2c3a32;
-  --accent:#86bb9c; --accent-ink:#10190f; --brass:#d3ab5c;
-  --cubby:#20160e; --cubby-2:#160f09; --wood:#7c5230; --wood-hi:#966640; --wood-lo:#4d3119;
+  --bg:#1b1220; --wall-line:transparent; --panel:#271a2d; --ink:#f7e9ef; --muted:#bca6b4; --line:#3d2a45;
+  --accent:#ff8fb4; --accent-ink:#2a0f1f; --brass:#ffb070;
+  --cubby:#20160e; --cubby-2:#160f09; --wood:#c2497a; --wood-hi:#d0608c; --wood-lo:#9a3762;
   --rail:#0b110e;
-  --yes:#7fcf9c; --yes-bg:#1d3a28; --dep:#e7bd62; --dep-bg:#3b2f14; --no:#ec8f84; --no-bg:#40211d;
+  --yes:#7fcf9c; --yes-bg:#1d3a28; --dep:#f0c36a; --dep-bg:#3b2f14; --no:#ff8f9c; --no-bg:#45202a;
   --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.35);
   color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#121b16; --wall-line:#18231d; --panel:#1a2620; --ink:#ebe5d4; --muted:#a2ad9f; --line:#2c3a32;
-  --accent:#86bb9c; --accent-ink:#10190f; --brass:#d3ab5c;
-  --cubby:#20160e; --cubby-2:#160f09; --wood:#7c5230; --wood-hi:#966640; --wood-lo:#4d3119;
+  --bg:#1b1220; --wall-line:transparent; --panel:#271a2d; --ink:#f7e9ef; --muted:#bca6b4; --line:#3d2a45;
+  --accent:#ff8fb4; --accent-ink:#2a0f1f; --brass:#ffb070;
+  --cubby:#20160e; --cubby-2:#160f09; --wood:#c2497a; --wood-hi:#d0608c; --wood-lo:#9a3762;
   --rail:#0b110e;
-  --yes:#7fcf9c; --yes-bg:#1d3a28; --dep:#e7bd62; --dep-bg:#3b2f14; --no:#ec8f84; --no-bg:#40211d;
+  --yes:#7fcf9c; --yes-bg:#1d3a28; --dep:#f0c36a; --dep-bg:#3b2f14; --no:#ff8f9c; --no-bg:#45202a;
   --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.35);
   color-scheme:dark}
 
 *{box-sizing:border-box}
-body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.5;
-  background-image:repeating-linear-gradient(90deg,transparent 0 79px,var(--wall-line) 79px 80px);}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.5;position:relative}
 .wrap{max-width:1120px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 64px;display:flex;flex-direction:column;gap:28px}
-h1,h2,h3{font-family:var(--f-display);font-weight:400;margin:0;text-wrap:balance;letter-spacing:.005em}
+h1,h2,h3{font-family:var(--f-display);font-weight:700;margin:0;text-wrap:balance;letter-spacing:-.015em}
 button,input,textarea,select{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--brass);outline-offset:2px}
 .btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);padding:9px 14px;border-radius:8px;cursor:pointer;font-weight:600;font-size:14px;white-space:nowrap}
@@ -248,3 +249,72 @@ mark{background:color-mix(in srgb,var(--brass) 28%,transparent);color:inherit;bo
 .desk[data-mode="next"]{border-top:3px solid var(--brass)}
 .desk[data-mode="rec"]{border-top:3px solid var(--accent)}
 @media (min-width:860px){.desks .picks{grid-template-columns:1fr}}
+
+/* ---------- Year shelves with covers (v6) ----------
+   Each year is a shelf: covers face out, a wooden ledge under every row, title printed under each cover.
+   --cw = cover width; row height = cover (2:3) + caption, so the ledges line up with each row. */
+.years{display:flex;flex-direction:column;gap:22px}
+.years:empty{display:none}
+.year{display:flex;flex-direction:column;gap:8px}
+.year-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.year-head h3{font-size:26px;font-variant-numeric:tabular-nums}
+.year-head .count{color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+.year-head .yt{margin-left:auto;padding:5px 10px;font-size:13px}
+.covers{--cw:104px;--cap:46px;--gap:24px;--rh:calc(var(--cw) * 1.5 + 6px + var(--cap));
+  display:flex;flex-wrap:wrap;gap:var(--gap) 14px;padding:16px 16px 18px;border-radius:12px;border:1px solid var(--line);
+  background-color:var(--panel);
+  background-image:repeating-linear-gradient(to bottom,transparent 0 calc(var(--rh) + 4px),var(--wood) calc(var(--rh) + 4px) calc(var(--rh) + 12px),transparent calc(var(--rh) + 12px) calc(var(--rh) + var(--gap)));
+  background-position:0 16px;background-repeat:no-repeat repeat}
+.covers.folded{max-height:calc(var(--rh) + 16px + 18px);overflow:hidden}
+@media (max-width:560px){.covers{--cw:calc((100vw - 94px) / 3);padding:14px 13px 16px;gap:var(--gap) 14px;background-position:0 14px}
+  .covers.folded{max-height:calc(var(--rh) + 14px + 16px)}}
+.book{flex:none;width:var(--cw);border:0;background:none;padding:0;cursor:pointer;display:flex;flex-direction:column;gap:6px;text-align:left;color:inherit}
+.cover{position:relative;display:block;width:100%;aspect-ratio:2/3;border-radius:2px 5px 5px 2px;overflow:hidden;
+  box-shadow:0 1px 2px rgba(0,0,0,.2),0 4px 10px rgba(0,0,0,.12);transition:transform .15s ease}
+.book:hover .cover,.book:focus-visible .cover{transform:translateY(-4px)}
+.cv-d{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;gap:6px;padding:10px 8px 9px 12px;
+  background:var(--c1);color:var(--c2);border-left:5px solid rgba(0,0,0,.22)}
+.cv-t{font-family:var(--f-cover);font-size:15px;line-height:1.15;overflow-wrap:break-word;hyphens:auto;-webkit-hyphens:auto;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+.cv-a{font-size:11px;line-height:1.25;font-weight:600;letter-spacing:.02em;opacity:.85;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.is-movie .cv-d{background:linear-gradient(160deg,var(--c1),var(--c2));color:#fff;border-left:0;padding:10px 9px}
+.is-movie .cv-t{font-family:var(--f-poster);font-size:22px;overflow-wrap:break-word;line-height:.95;letter-spacing:.02em;margin-top:auto;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+.is-movie .cv-a{order:2;text-transform:uppercase;letter-spacing:.08em;font-size:10px}
+.cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .3s ease}
+.cover img.on{opacity:1}
+.cover .dot{position:absolute;top:6px;right:6px;width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 2px rgba(0,0,0,.35);z-index:1}
+.cover .ribbon{position:absolute;top:0;right:8px;width:9px;height:26px;background:var(--brass);clip-path:polygon(0 0,100% 0,100% 100%,50% 75%,0 100%);z-index:1}
+.book.want .cover{opacity:.92}
+.cap{height:var(--cap);display:flex;flex-direction:column;gap:1px;overflow:hidden}
+.cap-t{font-size:12.5px;line-height:1.25;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cap-s{font-size:11px;color:var(--brass);letter-spacing:.06em}
+.empty-shelf{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:18px;border:1px dashed var(--line);border-radius:12px;color:var(--muted);background:transparent;min-height:0}
+/* verdict + small cover in the detail view and the finder */
+.verdict{font-family:var(--f-display);font-size:clamp(19px,3.4vw,23px);line-height:1.25;margin:0;text-wrap:pretty}
+.dlg-head .thumb,.find-hit .thumb{position:relative;flex:none;border-radius:2px 4px 4px 2px;overflow:hidden;background:var(--c1)}
+.dlg-head .thumb{width:58px;aspect-ratio:2/3;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.find-hit .thumb{width:30px;aspect-ratio:2/3}
+.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s}
+.thumb img.on{opacity:1}
+.find-verdict{display:block;font-size:13px;color:var(--ink);font-style:italic;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.talk-tip{margin:0;color:var(--muted);font-size:14.5px}
+.empty-shelf{opacity:1}.empty-shelf button{border-color:var(--line);color:var(--ink);background:var(--panel)}
+.year-head .yt.fits{display:none}
+
+/* ---------- Sunset waves (v7) ---------- */
+.sky{position:absolute;top:0;left:0;right:0;height:calc(var(--sky-h) + env(safe-area-inset-top,0px));pointer-events:none;z-index:0;overflow:hidden}
+.sky svg{display:block;width:100%;height:100%}
+.wrap,.gate{position:relative;z-index:1}
+header.top{min-height:calc(var(--sky-h) - 70px);align-items:flex-start;padding-top:6px}
+.brand h1{font-weight:800;color:#fff;letter-spacing:-.03em;font-size:clamp(48px,8vw,72px);text-shadow:0 2px 12px rgba(60,10,50,.25)}
+.brand h1 span{color:#ffe08a}
+.brand p{color:rgba(255,255,255,.92)}
+header.top .btn{background:rgba(255,255,255,.92);border-color:transparent;color:#5b2a6e;box-shadow:0 2px 8px rgba(60,10,50,.15)}
+header.top .btn:hover{background:#fff}
+header.top .btn.primary{background:#5b2a6e;color:#fff}
+.case-head h2{font-weight:800}
+.year-head h3{font-weight:800}
+.gate-card h1{font-weight:800;color:var(--accent)}
+@media (max-width:560px){:root{--sky-h:290px} header.top{min-height:0;gap:12px} .top-actions{margin-top:22px}}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) header.top .btn{background:rgba(39,26,45,.88);color:#f7e9ef}:root:not([data-theme="light"]) header.top .btn.primary{background:#ffe08a;color:#3a1440}}
+:root[data-theme="dark"] header.top .btn{background:rgba(39,26,45,.88);color:#f7e9ef}
+:root[data-theme="dark"] header.top .btn.primary{background:#ffe08a;color:#3a1440}

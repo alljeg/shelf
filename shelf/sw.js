@@ -1,6 +1,6 @@
 // Shelf service worker: makes the app open fast and work offline (read-only) once installed.
 // Bump VERSION whenever you publish changes so phones pick up the new files.
-const VERSION = "shelf-v5";
+const VERSION = "shelf-v8";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "config.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 const CDN = ["esm.sh", "fonts.googleapis.com", "fonts.gstatic.com"];

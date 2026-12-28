@@ -20,7 +20,7 @@ const LS = {
 };
 const S = { items: [], loaded: false, user: null, offline: false,
   speak: LS.get("shelf.speak") !== "0", voice: LS.get("shelf.voice", ""),
-  filter: { rec: "all", tag: "", q: "" }, iv: null, editing: null, ivAbort: null };
+  filter: { rec: "all", tag: "", q: "" }, open: {}, iv: null, editing: null, ivAbort: null };
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
 
@@ -71,7 +71,7 @@ function enterApp() {
   $("#gate").hidden = true; $("#app").hidden = false;
   try { const c = JSON.parse(LS.get(cacheKey(), "null")); if (Array.isArray(c)) { S.items = c; S.loaded = true; } } catch (e) {}
   render(); showMics(); loadItems();
-  if (!apiKey()) banner("To use the interview's smart questions and Ask my shelf on this device, add your Anthropic API key in Settings (⚙︎).");
+  if (!apiKey()) banner("To use “Tell me about it” and Ask my shelf on this device, add your Anthropic API key in Settings (⚙︎).");
 }
 async function loadItems() {
   const { data, error } = await sb.from("items").select("id,data,created_at");
@@ -326,6 +326,21 @@ function findMatches(q) {
   return out.filter(m => !exact || m.why !== "close match")
     .sort((a, b) => b.score - a.score || (a.it.title || "").length - (b.it.title || "").length).slice(0, 8);
 }
+// The one-line answer to "did you read it?": your verdict, or else the first sentence of your take.
+function gistOf(i) {
+  if (i.verdict) return i.verdict;
+  const t = String(i.summary || i.blurb || "").trim(); if (!t) return "";
+  const first = (t.match(/^.+?[.!?](?=\s|$)/) || [t])[0];
+  return first.length > 140 ? first.slice(0, 137).replace(/\s+\S*$/, "") + "…" : first;
+}
+// Small cover for lists and the detail header: real cover if Shelf has found one, else the designed colour.
+function thumbHTML(i, w) {
+  const movie = i.kind === "movie", h = hash(i.title || i.id);
+  const [c1] = movie ? POSTER[h % POSTER.length] : CLOTH[h % CLOTH.length];
+  const ck = coverKeyFor(i), url = ck ? coverURL(ck) : "";
+  if (ck && !url) setTimeout(() => covQueue(ck), 0); // fetch it now; paintCover fills it in
+  return `<span class="thumb" aria-hidden="true" style="--c1:${c1};width:${w}"${ck ? ` data-ck="${esc(ck)}"` : ""}>${url ? `<img alt="" src="${esc(url)}" referrerpolicy="no-referrer">` : ""}</span>`;
+}
 function whenText(i) {
   if (i.status === "want") return i.kind === "movie" ? "On my want-to-watch list" : "On my want-to-read list";
   const verb = i.kind === "movie" ? "Watched" : "Read";
@@ -345,13 +360,13 @@ function updateFinder() {
       <button class="btn" type="button" data-act="find-add" data-status="finished" data-title="${esc(q)}">I've read it, add it</button></div></li>`;
   } else {
     list.innerHTML = F.hits.map(({ it, why }, k) => {
-      const [bg] = it.kind === "movie" ? POSTER[hash(it.title || it.id) % POSTER.length] : CLOTH[hash(it.title || it.id) % CLOTH.length];
+      const gist = it.status === "want" ? "" : gistOf(it);
       const sub = [it.creator, it.kind === "movie" ? "Movie" : "Book", whenText(it), why].filter(Boolean).join(" · ");
       const side = it.status === "want" ? `<span class="badge want">On my list</span>`
         : `${it.rec ? `<span class="badge ${esc(it.rec)}">${REC_ICON[it.rec]} ${REC[it.rec]}</span>` : ""}${it.stars ? `<span class="stars" aria-label="${it.stars} stars">${starStr(it.stars)}</span>` : ""}`;
       return `<li role="presentation"><button class="find-hit" type="button" role="option" id="find-opt-${k}" aria-selected="${k === F.sel}" data-open="${esc(it.id)}">
-        <span class="find-swatch" style="background:${bg}"></span>
-        <span class="find-main"><span class="find-title">${esc(it.title)}</span><span class="find-sub">${esc(sub)}</span></span>
+        ${thumbHTML(it, "30px")}
+        <span class="find-main"><span class="find-title">${esc(it.title)}</span><span class="find-sub">${esc(sub)}</span>${gist ? `<span class="find-verdict">“${esc(gist)}”</span>` : ""}</span>
         <span class="find-side">${side}</span></button></li>`;
     }).join("");
   }
@@ -390,38 +405,134 @@ function render() {
   shelf("#movies-want", movies.filter(i => i.status === "want"), "movie", "want", filtering);
   if ($("#find-input")?.value.trim()) updateFinder();
 }
+// Finished shelves are grouped by the year you finished (finishedOn, or readYear from imports), newest first.
+// The two most recent years start open; older years fold to one row you can expand.
+const yearOf = (i) => (i.finishedOn || "").slice(0, 4) || String(i.readYear || "");
 function shelf(sel, list, kind, status, filtering) {
   const el = $(sel);
   const shown = list.filter(matches).sort(status === "want" ? byCreated : byFinished);
-  if (!S.loaded) { el.innerHTML = `<div class="empty-shelf">Taking your ${kind === "book" ? "books" : "movies"} down from the shelf…</div>`; return; }
+  if (!S.loaded) { el.innerHTML = status === "want" ? "" : `<div class="empty-shelf">Taking your ${kind === "book" ? "books" : "movies"} down from the shelf…</div>`; return; }
+  const wantTitle = kind === "book" ? "Want to read" : "Want to watch";
   if (!shown.length) {
-    const msg = filtering && list.length ? "Nothing here matches your filters." :
-      status === "want" ? (kind === "book" ? "Books you mean to read go here." : "Movies you mean to watch go here.") :
-      (kind === "book" ? "Finish a book and it lands here." : "Watch a movie and it lands here.");
-    const ghosts = kind === "book" ? [120,150,135].map(h => `<span class="ghost-spine" style="height:${h}px"></span>`).join("") : "";
-    const btn = filtering && list.length ? "" : (status === "want" ? `<button type="button" data-quick="${kind}:want">Add one</button>` : `<button type="button" data-new="${kind}">Log one</button>`);
-    el.innerHTML = `<div class="empty-shelf">${ghosts}<span>${msg}</span>${btn}</div>`;
+    if (filtering && list.length) { el.innerHTML = status === "want" ? "" : `<div class="empty-shelf"><span>Nothing here matches your filters.</span></div>`; return; }
+    const msg = status === "want" ? (kind === "book" ? "Books you mean to read go here." : "Movies you mean to watch go here.") :
+      (kind === "book" ? "Finish a book and it lands here, on this year's shelf." : "Watch a movie and it lands here, on this year's shelf.");
+    const btn = status === "want" ? `<button type="button" data-quick="${kind}:want">Add one</button>` : `<button type="button" data-new="${kind}">Log one</button>`;
+    el.innerHTML = `${status === "want" ? `<div class="year-head"><h3>${wantTitle}</h3></div>` : ""}<div class="empty-shelf"><span>${msg}</span>${btn}</div>`;
     return;
   }
-  el.innerHTML = shown.map(i => kind === "book" ? spineHTML(i) : posterHTML(i)).join("");
+  if (status === "want") {
+    el.innerHTML = groupHTML(`${kind}-want`, wantTitle, `${shown.length} on the list`, shown, filtering, false);
+  } else {
+    const by = new Map();
+    shown.forEach(i => { const y = yearOf(i) || "Undated"; if (!by.has(y)) by.set(y, []); by.get(y).push(i); });
+    const years = [...by.keys()].sort((a, b) => a === "Undated" ? 1 : b === "Undated" ? -1 : b.localeCompare(a));
+    const recent = years.filter(y => y !== "Undated").slice(0, 2);
+    const noun = kind === "book" ? "book" : "movie";
+    el.innerHTML = years.map(y => {
+      const l = by.get(y), five = l.filter(i => i.stars === 5).length;
+      const sub = `${l.length} ${noun}${l.length === 1 ? "" : "s"}${five ? ` · ${five} five-star` : ""}`;
+      return groupHTML(`${kind}-${y}`, y, sub, l, filtering, recent.includes(y));
+    }).join("");
+  }
+  watchCovers(el);
 }
-function spineHTML(i) {
-  const h = hash(i.title || i.id); const [bg, fg] = CLOTH[h % CLOTH.length];
-  const len = (i.title || "").length; const w = Math.max(34, Math.min(58, 26 + len * 1.1)); const ht = 150 + (h >> 4) % 46;
-  const label = `${i.title}${i.creator ? " by " + i.creator : ""}${i.rec ? ", " + REC[i.rec] : ""}${i.stars ? ", " + i.stars + " stars" : ""}`;
-  return `<button class="spine" type="button" data-open="${esc(i.id)}" title="${esc(label)}" aria-label="${esc(label)}" style="width:${w}px;height:${ht}px;background:${bg};color:${fg}">
-    <span class="band"></span>${i.status === "want" ? `<span class="ribbon"></span>` : ""}<span class="st">${esc(i.title)}</span>
-    ${i.status !== "want" ? `<span class="dot ${esc(i.rec || "none")}"></span>` : ""}</button>`;
+const FOLD_SHOW = 14; // covers drawn in a folded row (the row itself clips to one line)
+function groupHTML(key, title, sub, list, filtering, openDefault) {
+  const foldable = !filtering && list.length > 4;
+  const open = !foldable || (key in S.open ? S.open[key] : openDefault);
+  const items = open ? list : list.slice(0, FOLD_SHOW);
+  return `<div class="year">
+    <div class="year-head"><h3>${esc(title)}</h3><span class="count">${esc(sub)}</span>
+      ${foldable ? `<button class="btn ghost yt" type="button" data-fold="${esc(key)}" aria-expanded="${open}">${open ? "Show less" : `Show all ${list.length}`}</button>` : ""}</div>
+    <div class="covers${open ? "" : " folded"}">${items.map(coverHTML).join("")}</div></div>`;
 }
-function posterHTML(i) {
-  const h = hash(i.title || i.id); const [a, b] = POSTER[h % POSTER.length]; const ang = 140 + (h >> 3) % 80;
-  const label = `${i.title}${i.creator ? ", directed by " + i.creator : ""}${i.rec ? ", " + REC[i.rec] : ""}${i.stars ? ", " + i.stars + " stars" : ""}`;
-  return `<button class="poster ${i.status === "want" ? "want" : ""}" type="button" data-open="${esc(i.id)}" aria-label="${esc(label)}" style="background:linear-gradient(${ang}deg,${a},${b})">
-    ${i.status === "want" ? `<span class="ribbon"></span>` : (i.rec ? `<span class="badge ${esc(i.rec)}">${REC_ICON[i.rec]} ${REC[i.rec]}</span>` : "")}
-    <span class="pt">${esc(i.title)}</span>
-    ${i.creator || i.year ? `<span class="pd">${esc(i.creator || "")}${i.creator && i.year ? " · " : ""}${esc(i.year || "")}</span>` : ""}
-    ${i.stars ? `<span class="ps">${starStr(i.stars)}</span>` : ""}</button>`;
+function coverHTML(i) {
+  const movie = i.kind === "movie", h = hash(i.title || i.id);
+  const [c1, c2] = movie ? POSTER[h % POSTER.length] : CLOTH[h % CLOTH.length];
+  const label = `${i.title}${i.creator ? (movie ? ", directed by " : " by ") + i.creator : ""}${i.status === "want" ? "" : (i.rec ? ", " + REC[i.rec] : "") + (i.stars ? ", " + i.stars + " stars" : "")}`;
+  const ck = coverKeyFor(i), url = ck ? coverURL(ck) : "";
+  return `<button class="book${movie ? " is-movie" : ""}${i.status === "want" ? " want" : ""}" type="button" data-open="${esc(i.id)}" aria-label="${esc(label)}">
+    <span class="cover" style="--c1:${c1};--c2:${c2}"${ck ? ` data-ck="${esc(ck)}"` : ""}>
+      <span class="cv-d"><span class="cv-t">${esc(i.title)}</span><span class="cv-a">${esc(i.creator || "")}</span></span>
+      ${url ? `<img alt="" src="${esc(url)}" referrerpolicy="no-referrer" decoding="async">` : ""}
+      ${i.status === "want" ? `<span class="ribbon"></span>` : (i.rec ? `<span class="dot ${esc(i.rec)}"></span>` : "")}
+    </span>
+    <span class="cap"><span class="cap-t">${esc(i.title)}</span>${i.stars && i.status !== "want" ? `<span class="cap-s" aria-hidden="true">${starStr(i.stars)}</span>` : ""}</span></button>`;
 }
+
+/* ---------- real book covers (Open Library) ---------- */
+// Looks up each book's title + author on Open Library (a free public book database) and shows its cover.
+// Only titles and authors are sent. Results are remembered on this device; if nothing turns up (or you're
+// offline) the designed cover stays. Movies always use designed covers. Turn it off in Settings.
+const realCovers = () => LS.get("shelf.realCovers", "1") !== "0";
+const COV = { map: {}, info: {}, q: [], pending: new Set(), busy: 0, io: null };
+try { COV.map = JSON.parse(LS.get("shelf.covers", "{}")) || {}; } catch (e) {}
+function coverKeyFor(i) {
+  if (i.kind === "movie" || i.noCover || !realCovers() || !i.title) return "";
+  const k = norm(i.title) + "|" + norm(i.creator);
+  COV.info[k] = [i.title, i.creator || ""];
+  return k;
+}
+const covKnown = (k) => { const c = COV.map[k]; return !!c && (c.id > 0 || Date.now() - (c.t || 0) < 14 * 864e5); }; // retry misses after 2 weeks
+const coverURL = (k) => COV.map[k]?.id > 0 ? `https://covers.openlibrary.org/b/id/${COV.map[k].id}-M.jpg?default=false` : "";
+function watchCovers(root) {
+  // A folded year whose covers all fit on one row doesn't need "Show all".
+  requestAnimationFrame(() => root.querySelectorAll(".covers.folded").forEach(c => {
+    const all = c.children.length >= FOLD_SHOW ? false : c.scrollHeight <= c.clientHeight + 2;
+    c.parentElement.querySelector(".yt")?.classList.toggle("fits", all);
+  }));
+  root.querySelectorAll(".cover img").forEach(im => { if (im.complete && im.naturalWidth) im.classList.add("on"); });
+  const els = [...root.querySelectorAll(".cover[data-ck]")].filter(c => !c.querySelector("img") && !covKnown(c.dataset.ck));
+  if (!els.length) return;
+  if (!("IntersectionObserver" in window)) { els.forEach(c => covQueue(c.dataset.ck)); return; }
+  COV.io ||= new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) { COV.io.unobserve(e.target); covQueue(e.target.dataset.ck); } }), { rootMargin: "400px" });
+  els.forEach(c => COV.io.observe(c));
+}
+function covQueue(k) { if (!k || covKnown(k) || COV.pending.has(k)) return; COV.pending.add(k); COV.q.push(k); covPump(); }
+function covPump() {
+  while (COV.busy < 3 && COV.q.length) {
+    const k = COV.q.shift(); COV.busy++;
+    olLookup(k).then(id => { COV.map[k] = { id, t: Date.now() }; saveCovers(); if (id) paintCover(k); })
+      .catch(() => {}) // offline or rate-limited: try again next time
+      .finally(() => { COV.busy--; COV.pending.delete(k); covPump(); });
+  }
+}
+let covSaveT; function saveCovers() { clearTimeout(covSaveT); covSaveT = setTimeout(() => LS.set("shelf.covers", JSON.stringify(COV.map)), 400); }
+async function olLookup(k) {
+  const [rawT, rawA] = COV.info[k] || k.split("|");
+  const title = rawT.replace(/\(.*?\)/g, "").split(/:\s/)[0].trim();
+  const author = (rawA || "").split(/\s*(?:&|,|\band\b)\s*/)[0].trim();
+  const enc = encodeURIComponent, getJSON = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error("ol " + r.status); return r.json(); };
+  const tries = [`title=${enc(title)}${author ? `&author=${enc(author)}` : ""}`, `q=${enc(title + (author ? " " + author : ""))}`];
+  for (const t of tries) {
+    const j = await getJSON(`https://openlibrary.org/search.json?${t}&limit=5&fields=key,cover_i,language`);
+    const d = (j.docs || []).find(d => d.cover_i > 0); if (!d) continue;
+    // The book's main cover is sometimes a translation (Spanish, French…). Prefer an English edition's cover.
+    if (d.key && !(d.language?.length === 1 && d.language[0] === "eng")) {
+      try {
+        const ed = await getJSON(`https://openlibrary.org${d.key}/editions.json?limit=80`);
+        const want = norm(title);
+        const en = (ed.entries || []).filter(e => e.covers?.[0] > 0 && (e.languages || []).some(l => l.key === "/languages/eng"));
+        const best = en.find(e => norm(e.title) === want) || en[0];
+        if (best) return best.covers[0];
+      } catch (e) {}
+    }
+    return d.cover_i;
+  }
+  return 0;
+}
+function paintCover(k) {
+  const url = coverURL(k); if (!url) return;
+  document.querySelectorAll(`.cover[data-ck="${CSS.escape(k)}"],.thumb[data-ck="${CSS.escape(k)}"]`).forEach(c => {
+    if (c.querySelector("img")) return;
+    const im = new Image(); im.alt = ""; im.referrerPolicy = "no-referrer"; im.decoding = "async"; im.src = url;
+    c.insertBefore(im, c.querySelector(".dot,.ribbon"));
+  });
+}
+// Fade real covers in once loaded; drop any that fail so the designed cover shows.
+document.addEventListener("load", (e) => { if (e.target.tagName === "IMG" && e.target.closest(".cover,.thumb")) e.target.classList.add("on"); }, true);
+document.addEventListener("error", (e) => { if (e.target.tagName === "IMG" && e.target.closest(".cover,.thumb")) e.target.remove(); }, true);
 
 /* ---------- dialog ---------- */
 const dlg = $("#dlg");
@@ -440,7 +551,7 @@ function openDetail(id) {
   const qa = (i.interview || []).filter(x => x.a);
   const origNotes = qa.length === 1 && /^My original notes/.test(qa[0].q || ""); // notes imported from OneNote: show them open
   openDialog(`
-    <div class="dlg-head"><div class="brand" style="gap:6px"><span class="label">${kindWord}${i.status === "want" ? (i.kind === "book" ? " · Want to read" : " · Want to watch") : ""}</span>
+    <div class="dlg-head" style="justify-content:flex-start;gap:14px">${thumbHTML(i, "58px")}<div class="brand" style="gap:6px;flex:1;min-width:0"><span class="label">${kindWord}${i.status === "want" ? (i.kind === "book" ? " · Want to read" : " · Want to watch") : ""}</span>
       <h2>${esc(i.title)}</h2><span class="muted">${esc([i.creator, i.year].filter(Boolean).join(" · "))}</span></div>${closeBtn}</div>
     <div class="dlg-body">
       <div class="meta-row">
@@ -448,20 +559,21 @@ function openDetail(id) {
         ${i.stars ? `<span class="stars" aria-label="${i.stars} out of 5 stars">${starStr(i.stars)}</span>` : ""}
         ${i.status !== "want" && (i.finishedOn || i.readYear) ? `<span class="muted" style="font-size:13px">${esc(whenText(i))}</span>` : ""}
       </div>
+      ${i.verdict ? `<p class="verdict">${esc(i.verdict)}</p>` : ""}
       ${tags.length ? `<div class="meta-row">${tags.map(t => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : ""}
       ${i.standout ? `<p class="quote">“${esc(i.standout)}”</p>` : ""}
       ${i.summary ? `<div class="field"><span class="label">My take</span><p class="prose">${esc(i.summary)}</p></div>` : ""}
       ${i.recFor || i.notFor ? `<div class="grid2">${i.recFor ? `<div class="field"><span class="label">Who it's for</span><p class="prose">${esc(i.recFor)}</p></div>` : ""}${i.notFor ? `<div class="field"><span class="label">Skip it if</span><p class="prose">${esc(i.notFor)}</p></div>` : ""}</div>` : ""}
       ${i.blurb ? `<div class="blurb"><span class="label">Rec to send a friend</span><p id="blurb-text">${esc(i.blurb)}</p><div><button class="btn" type="button" data-act="copy-blurb">Copy</button></div></div>` : ""}
       ${origNotes ? `<div class="orig-notes"><span class="label">${esc(qa[0].q)}</span><p>${esc(qa[0].a)}</p></div>` : ""}
-      ${qa.length && !origNotes ? `<details class="more"><summary>Interview (${qa.length} answer${qa.length === 1 ? "" : "s"})</summary><div class="qa">${qa.map(x => `<div><b>${esc(x.q)}</b><p>${esc(x.a)}</p></div>`).join("")}</div></details>` : ""}
-      ${!i.summary && !qa.length && i.status !== "want" ? `<p class="muted" style="margin:0">Quick-added. Do the interview to capture your thoughts while you still remember them.</p>` : ""}
+      ${qa.length && !origNotes ? `<details class="more"><summary>What I said</summary><div class="qa">${qa.map(x => `<div><b>${esc(x.q)}</b><p>${esc(x.a)}</p></div>`).join("")}</div></details>` : ""}
+      ${!i.summary && !qa.length && i.status !== "want" ? `<p class="muted" style="margin:0">Quick-added. Tap “Tell me about it” to add your thoughts while you still remember them.</p>` : ""}
     </div>
     <div class="dlg-foot">
       <button class="btn danger ghost" type="button" data-act="delete" data-id="${esc(i.id)}">Delete</button>
       <div class="right">
         <button class="btn" type="button" data-act="edit" data-id="${esc(i.id)}">Edit</button>
-        <button class="btn primary" type="button" data-act="interview-existing" data-id="${esc(i.id)}">${i.status === "want" ? "I finished it" : (qa.length ? "Redo interview" : "Start interview")}</button>
+        <button class="btn primary" type="button" data-act="interview-existing" data-id="${esc(i.id)}">${i.status === "want" ? "I finished it" : (qa.length || i.summary ? "Redo my thoughts" : "Tell me about it")}</button>
       </div></div>`);
 }
 function fmtDate(s) { try { return new Date(s + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); } catch (e) { return s; } }
@@ -476,7 +588,7 @@ function openForm(item, opts = {}) {
     <div class="dlg-head"><h2>${esc(title)}</h2>${closeBtn}</div>
     <form class="dlg-body" id="item-form" novalidate>
       ${opts.note ? `<p class="muted" style="margin:0">${esc(opts.note)}</p>` : ""}
-      <div class="grid2">
+      <div class="grid2" ${opts.review ? "hidden" : ""}>
         <div class="field"><span class="label">Type</span><div class="opts" data-group="kind">${opt("kind","book","Book",it.kind)}${opt("kind","movie","Movie",it.kind)}</div></div>
         <div class="field"><span class="label">Shelf</span><div class="opts" data-group="status">${opt("status","finished",isMovie?"Watched":"Read",it.status)}${opt("status","want","Want to",it.status)}</div></div>
       </div>
@@ -486,9 +598,10 @@ function openForm(item, opts = {}) {
         <div class="field"><label class="label" for="f-year">Year</label><input type="text" inputmode="numeric" id="f-year" value="${esc(it.year)}"></div>
       </div>
       <div class="finished-only" ${it.status === "want" ? "hidden" : ""} style="display:flex;flex-direction:column;gap:16px">
+        <div class="field"><label class="label" for="f-verdict">One-line verdict</label><input type="text" id="f-verdict" value="${esc(it.verdict)}" placeholder="e.g. Fun beach read, but the ending dragged" maxlength="160"></div>
         <div class="grid2">
           <div class="field"><span class="label">Rating</span><div class="starpick" id="f-stars">${[1,2,3,4,5].map(n => `<button type="button" data-star="${n}" class="${(it.stars||0) >= n ? "on" : ""}" aria-label="${n} star${n>1?"s":""}">★</button>`).join("")}</div></div>
-          <div class="field"><label class="label" for="f-date">${isMovie ? "Watched on" : "Finished on"}</label><input type="date" id="f-date" value="${esc(it.finishedOn || today())}"></div>
+          <div class="field"><label class="label" for="f-date">${isMovie ? "Watched on" : "Finished on"}</label><input type="date" id="f-date" value="${esc(it.finishedOn || (it.readYear ? "" : today()))}">${!it.finishedOn && it.readYear ? `<span class="muted" style="font-size:13px">${isMovie ? "Watched" : "Read"} in ${esc(it.readYear)}. Add an exact date only if you know it.</span>` : ""}</div>
         </div>
         <div class="field"><span class="label">Would I recommend it?</span><div class="opts" data-group="rec">${opt("rec","yes","✓ Recommend",it.rec,"r-yes")}${opt("rec","depends","~ Depends",it.rec,"r-depends")}${opt("rec","no","✕ Skip",it.rec,"r-no")}</div></div>
         <div class="field"><span class="label">Moods</span><div class="opts" id="f-moods">${[...new Set([...MOODS, ...(it.moods||[])])].map(m => `<button type="button" class="opt" data-mood="${esc(m)}" aria-pressed="${(it.moods||[]).includes(m)}">${esc(m)}</button>`).join("")}</div></div>
@@ -503,6 +616,7 @@ function openForm(item, opts = {}) {
           <div class="field"><label class="label" for="f-blurb">Rec to send a friend</label><textarea id="f-blurb" style="min-height:64px">${esc(it.blurb)}</textarea></div>
         </div></details>
       </div>
+      ${isMovie ? "" : `<label class="check"><input type="checkbox" id="f-nocover" ${it.noCover ? "checked" : ""}><span>Use a designed cover (if the real cover Shelf found is wrong)</span></label>`}
       <p class="muted" id="form-err" style="margin:0;color:var(--no)" hidden></p>
     </form>
     <div class="dlg-foot"><div class="right">
@@ -516,12 +630,16 @@ function readForm() {
   const it = S.editing;
   it.title = $("#f-title").value.trim(); it.creator = $("#f-creator").value.trim(); it.year = $("#f-year").value.trim();
   if (it.status !== "want") {
-    it.finishedOn = $("#f-date").value || today();
+    // Imported books only know the year; don't stamp them with today's date (that moves them to this year's shelf).
+    const d = $("#f-date").value;
+    if (d) it.finishedOn = d; else if (it.readYear) delete it.finishedOn; else it.finishedOn = today();
     it.genres = $("#f-genres").value.split(",").map(s => s.trim()).filter(Boolean);
     it.summary = $("#f-summary").value.trim(); it.standout = $("#f-standout").value.trim();
     it.recFor = $("#f-recfor").value.trim(); it.notFor = $("#f-notfor").value.trim(); it.blurb = $("#f-blurb").value.trim();
     it.moods = [...document.querySelectorAll("#f-moods [data-mood][aria-pressed=true]")].map(b => b.dataset.mood);
+    it.verdict = $("#f-verdict").value.trim();
   }
+  if ($("#f-nocover")) { if ($("#f-nocover").checked) it.noCover = true; else delete it.noCover; }
   return it;
 }
 async function submitForm(btn) {
@@ -535,23 +653,14 @@ async function submitForm(btn) {
   else { btn.disabled = false; btn.textContent = "Save to shelf"; }
 }
 
-/* ---------- interview ---------- */
-function fallbackQs(kind, title) {
-  const m = kind === "movie";
-  return [
-    `You just finished ${title}. What's your gut reaction?`,
-    `What ${m ? "scene" : "moment"} has stuck with you the most?`,
-    `How did it make you feel while you were ${m ? "watching" : "reading"} it?`,
-    m ? "What did you think of the characters and the performances?" : "What did you think of the characters?",
-    "Was there anything that didn't work for you?",
-    `What does it remind you of? Other books or movies, good or bad.`,
-    "Who would you recommend it to, and who should skip it?",
-    m ? "Would you rewatch it? Why or why not?" : "Would you reread it? Why or why not?",
-  ];
-}
+/* ---------- "Tell me about it": one open prompt, then Shelf fills everything in ---------- */
+// You talk (or type) as long as you like. Claude drafts the stars, Recommend tag, moods, who it's for and a
+// one-line verdict. It asks at most ONE follow-up, and only if something big (like whether you'd recommend
+// it) is missing. Then you check the draft and save. With no API key, you fill in the form yourself.
+const TALK_Q = "Tell me about it.";
 function startSetup(prefill = {}) {
   const k = prefill.kind || "book";
-  S.iv = { base: { kind: k, title: "", creator: "", year: "", ...prefill }, qa: [], n: 0 };
+  S.iv = { base: { kind: k, title: "", creator: "", year: "", ...prefill }, qa: [], step: 0 };
   const b = S.iv.base;
   openDialog(`
     <div class="dlg-head"><h2>What did you finish?</h2>${closeBtn}</div>
@@ -562,138 +671,112 @@ function startSetup(prefill = {}) {
         <div class="field"><label class="label" for="s-creator" id="s-creator-l">${b.kind === "movie" ? "Director" : "Author"} (optional)</label><input type="text" id="s-creator" value="${esc(b.creator)}"></div>
         <div class="field"><label class="label" for="s-year">Year (optional)</label><input type="text" inputmode="numeric" id="s-year" value="${esc(b.year)}"></div>
       </div>
-      <p class="muted" style="margin:0">Next, Shelf asks you 6 to 10 questions, one at a time. Answer out loud with the mic or type. At the end it drafts your rating, tags and recommendation for you to check.</p>
-      ${apiKey() ? "" : `<p class="muted" style="margin:0">No Anthropic API key on this device, so you'll get Shelf's standard questions and fill in the rating yourself. Add a key in Settings for questions tailored to your answers.</p>`}
+      <p class="muted" style="margin:0">Next: just talk about it for as long as you like. Shelf turns it into your rating, tags and a one-line verdict for you to check.</p>
+      ${apiKey() ? "" : `<p class="muted" style="margin:0">No Anthropic API key on this device, so you'll fill in the rating and verdict yourself. Your words are saved either way.</p>`}
       <p class="muted" id="setup-err" style="margin:0;color:var(--no)" hidden>Add a title to start.</p>
       <button type="submit" hidden></button>
     </form>
-    <div class="dlg-foot"><div class="right"><button class="btn ghost" type="button" data-act="close">Cancel</button><button class="btn primary" type="button" data-act="begin-iv">Start the interview</button></div></div>`);
+    <div class="dlg-foot"><div class="right"><button class="btn ghost" type="button" data-act="close">Cancel</button><button class="btn primary" type="button" data-act="begin-iv">Start talking</button></div></div>`);
   setTimeout(() => { if (!b.title) $("#s-title")?.focus(); }, 30);
 }
 function beginInterview() {
   const t = $("#s-title").value.trim();
   if (!t) { $("#setup-err").hidden = false; $("#s-title").focus(); return; }
   Object.assign(S.iv.base, { title: t, creator: $("#s-creator").value.trim(), year: $("#s-year").value.trim() });
-  S.iv.n = 1; S.iv.current = fallbackQs(S.iv.base.kind, t)[0];
-  renderQuestion(); say(S.iv.current); // spoken inside the tap, which also unlocks speech on iPhone
+  S.iv.step = 1; S.iv.current = TALK_Q; S.iv.draft = "";
+  renderTalk(); say(TALK_Q); // spoken inside the tap, which also unlocks speech on iPhone
 }
-const MAX_Q = 10, MIN_Q = 6;
-function renderQuestion(thinking = false) {
-  const iv = S.iv; const total = Math.max(8, iv.n);
-  const bars = Array.from({ length: Math.min(MAX_Q, total) }, (_, k) => `<i class="${k < iv.n - 1 ? "done" : k === iv.n - 1 ? "now" : ""}"></i>`).join("");
+function renderTalk(thinking = "") {
+  const iv = S.iv, first = iv.step === 1, w = iv.base.kind === "movie" ? "Movie" : "Book";
   openDialog(`
-    <div class="dlg-head"><div class="brand" style="gap:4px;min-width:0"><span class="label">${iv.base.kind === "movie" ? "Movie" : "Book"} · Question ${iv.n}</span><h2>${esc(iv.base.title)}</h2></div>${closeBtn}</div>
+    <div class="dlg-head"><div class="brand" style="gap:4px;min-width:0"><span class="label">${w} · ${first ? "Your thoughts" : "One quick follow-up"}</span><h2>${esc(iv.base.title)}</h2></div>${closeBtn}</div>
     <div class="dlg-body">
-      <div class="iv-progress" aria-hidden="true">${bars}</div>
-      ${thinking ? `<div class="thinking">Thinking of the next question…</div>` : `
+      ${thinking ? `<div class="thinking">${esc(thinking)}</div>` : `
       <div class="iv-q" id="iv-q">${esc(iv.current)}</div>
+      ${first ? `<p class="talk-tip">What you loved, what bugged you, who you'd hand it to. Ramble as long as you like; Shelf sorts it out.</p>` : ""}
       <div class="field iv-answer"><label class="sr" for="iv-a">Your answer</label>
         <textarea id="iv-a" placeholder="Tap the mic and talk, or type here.">${esc(iv.draft || "")}</textarea>
         <div class="partial" id="iv-a-partial" aria-live="polite"></div></div>
       <div class="mic-big">
-        <button class="btn mic primary" type="button" data-mic="iv-a" data-label="Answer out loud" hidden>🎙 <span>Answer out loud</span></button>
-        <span class="muted" data-mic-note style="font-size:13px">Voice answers aren't available in this browser. Type, or tap the mic on your keyboard to dictate.</span>
+        <button class="btn mic primary" type="button" data-mic="iv-a" data-label="${first ? "Talk" : "Answer out loud"}" hidden>🎙 <span>${first ? "Talk" : "Answer out loud"}</span></button>
+        <span class="muted" data-mic-note style="font-size:13px">Voice isn't available in this browser. Type, or tap the mic on your keyboard to dictate.</span>
         <button class="btn ghost" type="button" id="speak-toggle" data-act="speak-toggle" hidden></button>
       </div>
       <p class="mic-status" id="iv-a-mic-status" aria-live="polite"></p>`}
     </div>
     ${thinking ? "" : `<div class="dlg-foot">
-      <button class="btn ghost" type="button" data-act="iv-done">${iv.qa.filter(x => x.a).length ? "Wrap up now" : "Cancel"}</button>
-      <div class="right"><button class="btn" type="button" data-act="iv-skip">Skip</button><button class="btn primary" type="button" data-act="iv-next">Next question →</button></div></div>`}`);
+      <button class="btn ghost" type="button" data-act="close">Cancel</button>
+      <div class="right">${first ? "" : `<button class="btn" type="button" data-act="talk-skip">Skip</button>`}<button class="btn primary" type="button" data-act="talk-done">${first ? "Done talking →" : "Done →"}</button></div></div>`}`);
 }
-const Q_SCHEMA = { type: "object", properties: { question: { type: "string" }, done: { type: "boolean" } }, required: ["question", "done"], additionalProperties: false };
-async function nextQuestion(skip) {
+async function doneTalking(skip) {
+  const iv = S.iv; if (!iv) return;
   stopDictation(); stopSpeaking();
-  const iv = S.iv; const a = skip ? "" : ($("#iv-a")?.value || "").trim();
+  const a = skip ? "" : ($("#iv-a")?.value || "").trim();
+  if (iv.step === 1 && !a) { setMicStatusEl("Say or type a few words first. Even one sentence is plenty."); return; }
   iv.qa.push({ q: iv.current, a }); iv.draft = "";
-  if (iv.n >= MAX_Q) return finishInterview();
-  iv.n += 1;
-  let q = null, done = false;
-  if (apiKey()) {
-    renderQuestion(true);
-    S.ivAbort = new AbortController();
-    try {
-      const r = await claudeJSON(questionPrompt(iv), Q_SCHEMA, { effort: "low", signal: S.ivAbort.signal, maxTokens: 4000 });
-      if (r && typeof r.question === "string" && r.question.trim()) q = r.question.trim();
-      done = !!(r && r.done) && iv.n > MIN_Q;
-    } catch (e) {
-      if (e?.code === "cancelled") return;
-      if (e?.code !== "failed" && e?.code !== "network") toast(claudeErrMsg(e));
-    }
-    if (S.iv !== iv) return;
-  }
-  if (done) return finishInterview();
-  if (!q) { const fb = fallbackQs(iv.base.kind, iv.base.title); if (iv.n > fb.length) return finishInterview(); q = fb[iv.n - 1]; }
-  iv.current = q; renderQuestion(); say(q);
+  if (iv.step === 2 && !a && iv.firstDraft) return reviewDraft(iv.firstDraft, true); // skipped the follow-up: keep the first draft
+  return draftEntry();
 }
-function questionPrompt(iv) {
-  const b = iv.base; const w = b.kind === "movie" ? "movie" : "book";
-  return `You are the friendly interviewer inside "Shelf", a personal journal where someone records their thoughts on books and movies so they can give good recommendations later.
-
-They just finished the ${w} "${b.title}"${b.creator ? ` (${b.kind === "movie" ? "directed by" : "by"} ${b.creator})` : ""}${b.year ? `, ${b.year}` : ""}.
-
-Interview so far:
-${iv.qa.map((x, k) => `Q${k + 1}: ${x.q}\nA${k + 1}: ${x.a || "(skipped)"}`).join("\n\n")}
-
-Write question number ${iv.n} of a 6–10 question interview. Guidelines:
-- One question, one or two short sentences, warm and conversational, like a friend who also knows this ${w}. It will be read aloud.
-- Use what you know about this ${w} (characters, scenes, themes) to make questions specific, and react briefly to their last answer when natural.
-- If their last answer was rich, a follow-up is good. If it was short or skipped, move to a new angle.
-- Over the whole interview, cover: overall reaction, a standout moment, feelings, characters${b.kind === "movie" ? " or performances" : ""}, what didn't work, comparisons to other ${w}s, who it's for and who should skip it, and whether they'd ${b.kind === "movie" ? "rewatch" : "reread"} it. Don't repeat covered ground.
-- If at least 6 questions are answered and the important ground (especially who it's for) is covered, set done to true.`;
-}
+function setMicStatusEl(msg) { const e = $("#iv-a-mic-status"); if (e) { e.textContent = msg; e.classList.add("warn"); } }
 const SUM_SCHEMA = { type: "object", additionalProperties: false,
-  required: ["creator","year","stars","rec","recFor","notFor","moods","genres","summary","standout","blurb"],
+  required: ["followUp","creator","year","stars","rec","verdict","recFor","notFor","moods","genres","summary","standout","blurb"],
   properties: {
+    followUp: { type: "string" },
     creator: { type: "string" }, year: { type: "string" }, stars: { type: "integer", enum: [1,2,3,4,5] },
-    rec: { type: "string", enum: ["yes","depends","no"] }, recFor: { type: "string" }, notFor: { type: "string" },
+    rec: { type: "string", enum: ["yes","depends","no"] }, verdict: { type: "string" }, recFor: { type: "string" }, notFor: { type: "string" },
     moods: { type: "array", items: { type: "string" } }, genres: { type: "array", items: { type: "string" } },
     summary: { type: "string" }, standout: { type: "string" }, blurb: { type: "string" } } };
-async function finishInterview() {
-  stopDictation(); stopSpeaking();
+async function draftEntry() {
   const iv = S.iv; if (!iv) return;
-  if (iv.n && $("#iv-a")) { const a = $("#iv-a").value.trim(); if (a && !iv.qa.some(x => x.q === iv.current)) iv.qa.push({ q: iv.current, a }); }
-  const answered = iv.qa.filter(x => x.a);
-  const base = { ...iv.base, status: "finished", finishedOn: iv.base.finishedOn || today(), interview: iv.qa };
+  if (!apiKey()) return reviewDraft({}, false);
+  renderTalk(iv.step === 1 ? "Filing your thoughts…" : "Putting it all together…");
+  S.ivAbort = new AbortController();
+  let draft = null;
+  try { draft = await claudeJSON(summaryPrompt(iv, iv.step === 1), SUM_SCHEMA, { effort: "medium", signal: S.ivAbort.signal }); }
+  catch (e) { if (e?.code === "cancelled") return; toast(claudeErrMsg(e)); }
+  if (S.iv !== iv) return;
+  const fu = iv.step === 1 && draft ? str(draft.followUp) : "";
+  if (fu) { iv.firstDraft = draft; iv.step = 2; iv.current = fu; renderTalk(); say(fu); return; }
+  reviewDraft(draft || {}, !!draft);
+}
+function reviewDraft(draft, drafted) {
+  const iv = S.iv; if (!iv) return;
+  const said = iv.qa.filter(x => x.a);
+  const base = { ...iv.base, status: "finished", finishedOn: iv.base.finishedOn || (iv.base.readYear ? undefined : today()), interview: iv.qa.filter(x => x.a) };
   delete base.draft;
-  if (!answered.length) { closeDialog(); return; }
-  let draft = {}, drafted = false;
-  if (apiKey()) {
-    openDialog(`<div class="dlg-head"><h2>${esc(iv.base.title)}</h2>${closeBtn}</div><div class="dlg-body"><div class="thinking">Filing your thoughts: drafting your rating, tags and rec…</div></div>`);
-    S.ivAbort = new AbortController();
-    try { draft = await claudeJSON(summaryPrompt(iv), SUM_SCHEMA, { effort: "medium", signal: S.ivAbort.signal }) || {}; drafted = true; }
-    catch (e) { if (e?.code === "cancelled") return; toast(claudeErrMsg(e)); draft = {}; }
-    if (S.iv !== iv) return;
-  }
   const item = { ...base,
     creator: base.creator || str(draft.creator), year: base.year || str(draft.year),
     stars: [1,2,3,4,5].includes(Math.round(draft.stars)) ? Math.round(draft.stars) : base.stars,
     rec: ["yes","depends","no"].includes(draft.rec) ? draft.rec : base.rec,
+    verdict: str(draft.verdict) || base.verdict || "",
     moods: arr(draft.moods).length ? arr(draft.moods).map(m => m.toLowerCase()).slice(0, 5) : (base.moods || []),
     genres: arr(draft.genres).length ? arr(draft.genres).slice(0, 4) : (base.genres || []),
-    summary: str(draft.summary) || base.summary || "", standout: str(draft.standout) || base.standout || "", recFor: str(draft.recFor) || base.recFor || "", notFor: str(draft.notFor) || base.notFor || "", blurb: str(draft.blurb) || base.blurb || "" };
-  openForm(item, { title: "Check and save", expand: true, note: drafted ? "Here's a draft built from your answers. Change anything that isn't right, then save." : "Fill in your rating and recommendation, then save. Your interview answers are saved with it." });
+    summary: str(draft.summary) || (drafted ? "" : said.map(x => x.a).join("\n\n")) || base.summary || "",
+    standout: str(draft.standout) || base.standout || "", recFor: str(draft.recFor) || base.recFor || "", notFor: str(draft.notFor) || base.notFor || "", blurb: str(draft.blurb) || base.blurb || "" };
+  openForm(item, { title: "Check and save", review: true, note: drafted ? "Here's what Shelf heard. Fix anything that's off, then save." : "Add your rating, verdict and recommendation, then save. What you said is saved with it." });
 }
 const str = (v) => typeof v === "string" ? v.trim() : (typeof v === "number" ? String(v) : "");
 const arr = (v) => Array.isArray(v) ? v.filter(x => typeof x === "string" && x.trim()).map(x => x.trim()) : [];
-function summaryPrompt(iv) {
+function summaryPrompt(iv, mayAsk) {
   const b = iv.base; const w = b.kind === "movie" ? "movie" : "book";
-  return `Someone just finished the ${w} "${b.title}"${b.creator ? ` by ${b.creator}` : ""} and answered interview questions about it. File their thoughts for their personal recommendation journal.
+  return `Someone just finished the ${w} "${b.title}"${b.creator ? ` by ${b.creator}` : ""} and talked about it out loud (speech-to-text, so expect run-ons and small transcription slips). File their thoughts in their personal recommendation journal.
 
-Interview:
-${iv.qa.filter(x => x.a).map(x => `Q: ${x.q}\nA: ${x.a}`).join("\n\n")}
+What they said:
+${iv.qa.filter(x => x.a).map(x => x.q === TALK_Q ? x.a : `(Follow-up: ${x.q})\n${x.a}`).join("\n\n")}
 
-Fill in each field. Write summary, standout, recFor, notFor and blurb in THEIR voice (first person, their words and tone where possible). Never invent opinions they didn't express.
+Fill in each field. Write verdict, summary, standout, recFor, notFor and blurb in THEIR voice (first person, their words and tone where possible). Never invent opinions they didn't express; leave a text field "" if they gave nothing to go on.
+- followUp: ${mayAsk ? `usually "". Only if it is genuinely unclear from what they said whether they'd recommend it, or roughly how much they liked it, write ONE short, warm question (under 20 words) that settles it, e.g. "Would you hand this to a friend, and who?" Never ask about something they already covered.` : `"" (no more questions)`}
 - creator: the ${b.kind === "movie" ? "director" : "author"} if you know it, else ""
 - year: release or publication year if you know it, else ""
 - stars: 1-5, inferred from their enthusiasm
 - rec: "yes", "depends" or "no"
-- recFor: who they'd recommend it to, one sentence
+- verdict: ONE line, under 15 words, the gist they'd give if a friend asked "did you ${b.kind === "movie" ? "see" : "read"} it?" e.g. "Fun beach read, but the ending dragged."
+- recFor: who they'd recommend it to, one sentence, or ""
 - notFor: who should skip it, one sentence, or ""
 - moods: 2-4 lowercase words, preferring: ${MOODS.join(", ")}
 - genres: 1-3 short genre labels
 - summary: 2-3 sentences, their overall take
-- standout: the moment or idea that stuck with them most, under 20 words, close to their own words
+- standout: the moment or idea that stuck with them most, under 20 words, close to their own words, or ""
 - blurb: 1-2 sentences they could text a friend recommending (or warning about) it`;
 }
 
@@ -708,7 +791,7 @@ const ASK_SCHEMA = { type: "object", additionalProperties: false, required: ["in
 function askPrompt(mode, q) {
   const finished = S.items.filter(i => i.status !== "want"), want = S.items.filter(i => i.status === "want");
   if (mode === "rec") {
-    const lib = finished.map(i => ({ id: i.id, kind: i.kind, title: i.title, creator: i.creator, year: i.year, stars: i.stars, rec: i.rec, recFor: i.recFor, notFor: i.notFor, moods: i.moods, genres: i.genres, myTake: i.summary, standout: i.standout }));
+    const lib = finished.map(i => ({ id: i.id, kind: i.kind, title: i.title, creator: i.creator, year: i.year, stars: i.stars, rec: i.rec, verdict: i.verdict, recFor: i.recFor, notFor: i.notFor, moods: i.moods, genres: i.genres, myTake: i.summary, standout: i.standout }));
     return `You help someone answer recommendation requests from other people, using ONLY the books and movies they have already read or watched, and their own notes on them.
 
 Request: "${q}"
@@ -773,15 +856,16 @@ function openSettings() {
       <div class="field">
         <label class="label" for="set-key">Anthropic API key</label>
         <input type="password" id="set-key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" value="${esc(key)}">
-        <span class="muted" style="font-size:13px">Powers the interview questions, the drafted rating and tags, and Ask my shelf. It's kept only in this browser on this device and sent only to Anthropic. Create one at platform.claude.com → API keys.</span>
+        <span class="muted" style="font-size:13px">Powers “Tell me about it” (turning what you say into a rating, tags and verdict) and Ask my shelf. It's kept only in this browser on this device and sent only to Anthropic. Create one at platform.claude.com → API keys.</span>
         <div class="row-btns"><button class="btn primary" type="button" data-act="key-save">Save key</button><button class="btn" type="button" data-act="key-test">Test key</button>${key ? `<button class="btn ghost danger" type="button" data-act="key-clear">Remove key</button>` : ""}</div>
         <span id="key-status" aria-live="polite"></span>
       </div>
       <hr class="sep">
       <div class="field">
-        <span class="label">Voice</span>
-        <label class="check"><input type="checkbox" id="set-speak" ${S.speak ? "checked" : ""} ${TTS ? "" : "disabled"}><span>Read interview questions aloud${TTS ? "" : " (not available in this browser)"}</span></label>
+        <span class="label">Covers &amp; voice</span>
+        <label class="check"><input type="checkbox" id="set-speak" ${S.speak ? "checked" : ""} ${TTS ? "" : "disabled"}><span>Read questions aloud${TTS ? "" : " (not available in this browser)"}</span></label>
         ${TTS ? `<label class="label" for="voice-select" style="margin-top:6px">Reading voice</label><select id="voice-select"></select>` : ""}
+        <label class="check"><input type="checkbox" id="set-covers" ${realCovers() ? "checked" : ""}><span>Show real book covers (looks up titles and authors on Open Library, a free public book database)</span></label>
         <label class="check"><input type="checkbox" id="set-mic" ${D.ok ? "checked" : ""} ${SR ? "" : "disabled"}><span>Show the mic button for spoken answers${SR ? "" : " (this browser has no speech recognition; use your keyboard's mic instead)"}</span></label>
       </div>
       <hr class="sep">
@@ -871,6 +955,7 @@ document.addEventListener("click", async (e) => {
   const t = e.target.closest("button,[data-open]"); if (!t || !$("#app").contains(t) && !dlg.contains(t)) return;
   if (t.dataset.mic) { micToggle(t.dataset.mic); return; }
   if (t.dataset.open) { openDetail(t.dataset.open); return; }
+  if (t.dataset.fold) { S.open[t.dataset.fold] = t.getAttribute("aria-expanded") !== "true"; render(); return; }
   if (t.dataset.new) { startSetup({ kind: t.dataset.new }); return; }
   if (t.dataset.quick) { const [k, s] = t.dataset.quick.split(":"); openForm({ kind: k, status: s }); return; }
   if (t.dataset.copy) { copyText(t.dataset.copy, t.closest(".pick")?.querySelector(".why")); return; }
@@ -891,9 +976,8 @@ document.addEventListener("click", async (e) => {
     case "close": closeDialog(); break;
     case "save-form": submitForm(t); break;
     case "begin-iv": beginInterview(); break;
-    case "iv-next": nextQuestion(false); break;
-    case "iv-skip": nextQuestion(true); break;
-    case "iv-done": finishInterview(); break;
+    case "talk-done": doneTalking(false); break;
+    case "talk-skip": doneTalking(true); break;
     case "speak-toggle": S.speak = !S.speak; LS.set("shelf.speak", S.speak ? "1" : "0"); if (!S.speak) stopSpeaking(); else if (S.iv) say(S.iv.current); refreshSpeakToggle(); break;
     case "copy-blurb": copyText($("#blurb-text").textContent, $("#blurb-text")); break;
     case "edit": { const i = S.items.find(x => x.id === t.dataset.id); if (i) openForm(i, { expand: true }); break; }
@@ -928,6 +1012,7 @@ document.addEventListener("click", async (e) => {
 document.addEventListener("change", (e) => {
   if (e.target.id === "set-speak") { S.speak = e.target.checked; LS.set("shelf.speak", S.speak ? "1" : "0"); if (!S.speak) stopSpeaking(); }
   if (e.target.id === "voice-select") { S.voice = e.target.value; LS.set("shelf.voice", S.voice); say("This is how questions will sound."); }
+  if (e.target.id === "set-covers") { LS.set("shelf.realCovers", e.target.checked ? null : "0"); render(); }
   if (e.target.id === "set-mic") { D.ok = e.target.checked && !!SR; LS.set("shelf.micOff", e.target.checked ? null : "1"); showMics(); }
   if (e.target.id === "import-file" && e.target.files[0]) { importFile(e.target.files[0]); e.target.value = ""; }
 });

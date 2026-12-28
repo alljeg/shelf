@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Shelf</title>
 <meta name="description" content="Books read and movies watched, in my own words.">
-<meta name="theme-color" content="#e4e9df" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#121b16" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#5b2a6e" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#4a2259" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -16,10 +16,17 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gloock&family=Figtree:wght@400;500;600;700&family=Oswald:wght@500&family=Bebas+Neue&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gloock&family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Figtree:wght@400;500;600;700&family=Oswald:wght@500&family=Bebas+Neue&display=swap">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<!-- Sunset waves behind the header -->
+<div class="sky" aria-hidden="true"><svg viewBox="0 0 1200 300" preserveAspectRatio="none">
+  <path d="M0 0H1200V250C1050 290 900 215 720 248S330 300 0 258Z" fill="#ffb38a"/>
+  <path d="M0 0H1200V196C1020 236 860 166 680 198S300 242 0 206Z" fill="#ff7f6e"/>
+  <path d="M0 0H1200V136C1000 170 820 106 640 138S280 172 0 146Z" fill="#c2497a"/>
+  <path d="M0 0H1200V72C980 100 780 52 600 78S240 102 0 82Z" fill="#5b2a6e"/>
+</svg></div>
 
 <!-- Sign-in: email + password -->
 <div class="gate" id="gate" hidden>
@@ -119,18 +126,14 @@
 
   <section class="case" aria-labelledby="books-h">
     <div class="case-head"><h2 id="books-h">Books</h2><span class="count" id="books-count"></span></div>
-    <div class="bookcase">
-      <div><div class="cubby"><span class="cubby-label">Finished</span><div class="spines" id="books-finished"></div></div><div class="plank"></div></div>
-      <div><div class="cubby"><span class="cubby-label">Want to read</span><div class="spines" id="books-want"></div></div><div class="plank"></div></div>
-    </div>
+    <div class="years" id="books-finished"></div>
+    <div class="years" id="books-want"></div>
   </section>
 
   <section class="case" aria-labelledby="movies-h">
     <div class="case-head"><h2 id="movies-h">Movies</h2><span class="count" id="movies-count"></span></div>
-    <div class="marquee">
-      <div class="rail"><span class="cubby-label">Watched</span><div class="posters" id="movies-finished"></div></div>
-      <div class="rail"><span class="cubby-label">Want to watch</span><div class="posters" id="movies-want"></div></div>
-    </div>
+    <div class="years" id="movies-finished"></div>
+    <div class="years" id="movies-want"></div>
   </section>
 </div>
 
