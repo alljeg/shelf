@@ -252,7 +252,7 @@ function startListening() {
     D.wantOn = false; setMicUI();
   };
   try { r.start(); }
-  catch (e) { D.rec = null; D.active = false; D.wantOn = false; setMicUI(); setMicStatus("The microphone didn't start. Tap it to try again.", true); }
+  catch (e) { D.rec = null; D.active = false; D.wantOn = false; setMicUI(); setMicStatus(`The microphone didn't start (${e?.name || "error"}). Tap it to try again, or tap the answer box and use the mic on your keyboard.`, true); }
 }
 function stopDictation() {
   D.wantOn = false;
@@ -684,7 +684,11 @@ function beginInterview() {
   if (!t) { $("#setup-err").hidden = false; $("#s-title").focus(); return; }
   Object.assign(S.iv.base, { title: t, creator: $("#s-creator").value.trim(), year: $("#s-year").value.trim() });
   S.iv.step = 1; S.iv.current = TALK_Q; S.iv.draft = "";
-  renderTalk(); say(TALK_Q); // spoken inside the tap, which also unlocks speech on iPhone
+  renderTalk();
+  // Turn the mic on right away, inside the same tap (iPhone only allows starting it from a tap).
+  // "Tell me about it." is not read aloud here: on iPhone the read-aloud voice and the mic share
+  // the audio, and speaking first can stop the mic from starting.
+  if (D.ok) micToggle("iv-a"); else say(TALK_Q);
 }
 function renderTalk(thinking = "") {
   const iv = S.iv, first = iv.step === 1, w = iv.base.kind === "movie" ? "Movie" : "Book";
